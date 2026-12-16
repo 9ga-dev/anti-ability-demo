@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>アンチアビリティ（ANTI-ABILITY）— タンパク質リボンモデルRPG</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="game-shell">
+    <!-- メイン描画キャンバス -->
+    <canvas id="game-canvas" width="960" height="600"></canvas>
+
+    <!-- 画面遷移用フェードオーバーレイ -->
+    <div id="transition-overlay" class="hidden"></div>
+
+    <!-- HUD非表示時の極小復帰バッジ -->
+    <button id="hud-restore-pill" class="hud-restore-pill hidden" title="HUDを再表示 (H / Tab)">[H] UI表示</button>
+
+    <!-- 左上 HUD（FIELD / BOSS_BATTLE で表示） -->
+    <aside id="hud-left" class="rpg-panel hud-box hidden">
+      <div class="hud-header-row">
+        <span id="hud-player-name" class="hud-name">Met-01</span>
+        <span id="hud-level-badge" class="level-badge">Lv.1</span>
+        <span id="hud-stage-badge" class="stage-badge">必須アミノ酸</span>
+      </div>
+      <div class="hud-area-row">
+        <span id="hud-area-name" class="area-pill">第1章：細胞質の村</span>
+        <span id="hud-chain-len" class="chain-pill">残基:1</span>
+      </div>
+      <div class="stat-bar-group">
+        <div class="stat-label-row">
+          <span class="stat-key hp-color">HP</span>
+          <span id="hud-hp-text" class="stat-val">100 / 100 pmol</span>
+        </div>
+        <div class="bar-track"><div id="hud-hp-fill" class="bar-fill hp-fill"></div></div>
+      </div>
+      <div class="stat-bar-group">
+        <div class="stat-label-row">
+          <span class="stat-key atp-color">ATP</span>
+          <span id="hud-atp-text" class="stat-val">30 / 30</span>
+        </div>
+        <div class="bar-track"><div id="hud-atp-fill" class="bar-fill atp-fill"></div></div>
+      </div>
+      <div class="exp-bar-row">
+        <span class="exp-label">EXP</span>
+        <div class="bar-track exp-track"><div id="hud-exp-fill" class="bar-fill exp-fill"></div></div>
+        <span id="hud-exp-text" class="exp-val">0/48</span>
+      </div>
+      <div id="hud-traits-row" class="traits-row"></div>
+    </aside>
+
+    <!-- 右上 HUD（所持原子・クエスト目標・ユーティリティ） -->
+    <aside id="hud-right" class="rpg-panel hud-box hidden">
+      <div class="hud-top-actions">
+        <span id="hud-state-tag" class="state-tag">STATE: FIELD</span>
+        <div class="hud-btn-group">
+          <button id="btn-mute" class="mini-btn" title="サウンド ON/OFF">🔊 音ON</button>
+          <button id="btn-open-menu" class="mini-btn accent" title="メニュー (Esc / X)">☰ メニュー</button>
+        </div>
+      </div>
+      <div class="atoms-grid">
+        <div class="atom-chip atom-c"><span class="atom-sym">C</span><span id="atom-C">0</span></div>
+        <div class="atom-chip atom-h"><span class="atom-sym">H</span><span id="atom-H">0</span></div>
+        <div class="atom-chip atom-o"><span class="atom-sym">O</span><span id="atom-O">0</span></div>
+        <div class="atom-chip atom-n"><span class="atom-sym">N</span><span id="atom-N">0</span></div>
+        <div class="atom-chip atom-s"><span class="atom-sym">S</span><span id="atom-S">0</span></div>
+      </div>
+      <div class="quest-tracker">
+        <div class="quest-title">🎯 現在の目標</div>
+        <div id="hud-quest-text" class="quest-body">リボソーム長老に話しかけよう</div>
+      </div>
+    </aside>
+
+    <!-- 通知トースト -->
+    <div id="toast-container"></div>
+
+    <!-- 下部 レトロRPGウィンドウ（会話 / フィールドガイド / バトルコマンド） -->
+    <section id="bottom-window" class="rpg-panel hidden">
+      <!-- 会話モード -->
+      <div id="dialogue-view" class="hidden">
+        <div class="dialogue-speaker-row">
+          <span id="dialogue-speaker" class="speaker-name">リボソーム長老</span>
+          <span id="dialogue-role" class="speaker-role">合成ガイド</span>
+        </div>
+        <p id="dialogue-text" class="dialogue-text"></p>
+        <div class="dialogue-footer">
+          <span class="key-hint">Enter / Z / クリックで次へ</span>
+          <button id="btn-dialogue-next" class="mini-btn accent">つぎへ ▶</button>
+        </div>
+      </div>
+
+      <!-- フィールド通常ログ / 操作バー -->
+      <div id="field-bar-view" class="hidden">
+        <div id="field-log-line" class="field-log">細胞質の村へようこそ！ WASD/矢印で移動、Enter/Zで会話、Spaceでリボン攻撃。</div>
+        <div class="controls-strip">
+          <span><kbd>WASD/矢印</kbd> 移動</span>
+          <span><kbd>Shift</kbd> ダッシュ</span>
+          <span><kbd>Space</kbd> 攻撃</span>
+          <span><kbd>Enter/Z</kbd> 話す・調べる</span>
+          <span><kbd>Esc/X</kbd> メニュー</span>
+          <span><kbd>H/Tab</kbd> UI切替</span>
+        </div>
+      </div>
+
+      <!-- ボス戦コマンド＆ログ -->
+      <div id="battle-view" class="hidden">
+        <div class="battle-left">
+          <div id="battle-telegraph" class="telegraph-banner hidden"></div>
+          <div id="battle-log" class="battle-log"></div>
+        </div>
+        <div class="battle-right">
+          <div id="battle-commands" class="battle-cmd-grid"></div>
+          <div id="battle-subcommands" class="battle-sub-list hidden"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TITLE 画面オーバーレイ -->
+    <div id="title-overlay" class="full-overlay">
+      <div class="title-card rpg-panel">
+        <div class="title-eyebrow">2D PROTEIN RIBBON MODEL RPG</div>
+        <h1 class="title-main">アンチアビリティ</h1>
+        <div class="title-sub">ANTI-ABILITY</div>
+        <p class="title-lead">
+          1個のアミノ酸「メチオニン」から始まる分子の大冒険。<br />
+          原子を集め、鎖を伸ばし、立体構造へフォールディングして「変性（アンチアビリティ）」に立ち向かえ！
+        </p>
+        <div class="title-actions">
+          <button id="btn-new-game" class="primary-btn">▶ ニューゲーム</button>
+          <button id="btn-continue-game" class="secondary-btn hidden">↺ つづきから</button>
+          <button id="btn-how-to-play" class="secondary-btn">？ 操作説明</button>
+        </div>
+        <div id="title-howto-panel" class="howto-box hidden">
+          <h3>操作方法 &amp; ゲームのコツ</h3>
+          <ul>
+            <li><strong>移動</strong>：<kbd>W A S D</kbd> または <kbd>矢印キー</kbd>（<kbd>Shift</kbd> でATP消費ダッシュ）</li>
+            <li><strong>決定 / 会話 / 調べる</strong>：<kbd>Enter</kbd> または <kbd>Z</kbd>（画面クリックも対応）</li>
+            <li><strong>雑魚戦（リアルタイム）</strong>：<kbd>Space</kbd> でペプチド鎖をムチのように振って攻撃！</li>
+            <li><strong>ボス戦（ターン制）</strong>：ボスの「変性予兆」に合わせて防御スキルや「アンチアビリティ」で対抗！</li>
+            <li><strong>メニュー開閉</strong>：<kbd>Esc</kbd> または <kbd>X</kbd>（レシピ帳・構造進化・補酵素装備・図鑑）</li>
+            <li><strong>フィールドHUD表示切替</strong>：<kbd>H</kbd> または <kbd>Tab</kbd> でUIを一括非表示／再表示</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- MENU 画面オーバーレイ -->
+    <div id="menu-overlay" class="full-overlay hidden">
+      <div class="menu-shell rpg-panel">
+        <header class="menu-header">
+          <div class="menu-title-group">
+            <h2>🧬 分子ラボ・メニュー</h2>
+            <span class="state-tag">STATE: MENU</span>
+          </div>
+          <div class="menu-header-actions">
+            <button id="btn-save-game" class="mini-btn">💾 セーブ</button>
+            <button id="btn-return-title" class="mini-btn danger">タイトルへ</button>
+            <button id="btn-close-menu" class="mini-btn accent">✕ とじる (Esc)</button>
+          </div>
+        </header>
+        <nav id="menu-tabs" class="menu-tabs">
+          <button class="menu-tab active" data-tab="status">ステータス</button>
+          <button class="menu-tab" data-tab="ribosome">レシピ帳（配列合成）</button>
+          <button class="menu-tab" data-tab="folding">構造進化</button>
+          <button class="menu-tab" data-tab="coenzyme">補酵素装備</button>
+          <button class="menu-tab" data-tab="quests">クエスト</button>
+          <button class="menu-tab" data-tab="glossary">分子メモ図鑑</button>
+        </nav>
+        <div id="menu-content" class="menu-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- モジュールスクリプト（file:// 直開き対応のため依存順に読み込み） -->
+  <script src="js/stateMachine.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/ribbonRenderer.js"></script>
+  <script src="js/states/titleState.js"></script>
+  <script src="js/states/fieldState.js"></script>
+  <script src="js/states/bossBattleState.js"></script>
+  <script src="js/states/menuState.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>

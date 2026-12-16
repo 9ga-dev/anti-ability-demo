@@ -1,0 +1,814 @@
+/**
+ * BOSS_BATTLE 状態（ボス・強敵専用のクラシックなターン制コマンドバトル）
+ *
+ * - コマンド:
+ *   1. こうげき（共有結合アタック）
+ *   2. スキル（分子間力・化学反応：連結アミノ酸で解放）
+ *   3. アンチアビリティ（競合阻害／再フォールディング）
+ *   4. アイテム（ATPカプセル・安定化バッファー・触媒オーバードライブ・撤退）
+ * - ボスのギミック:
+ *   予兆付きで「変性（アンチアビリティ）」を放つ。
+ *   プレイヤーは「競合阻害」で予兆を打ち消して反撃、または「ジスルフィドシールド」「再フォールディング」で対抗！
+ */
+(function (global) {
+  'use strict';
+
+  const AA = (global.AntiAbility = global.AntiAbility || {});
+
+  const BossBattleState = {
+    enter(ctx, payload) {
+      const bossData = AA.DATA.BOSSES[payload.bossId];
+      this.time = 0;
+      this.boss = {
+        ...bossData,
+        hp: bossData.maxHp,
+        hitFlash: 0,
+        telegraphing: false,
+        stunnedTurns: 0,
+        atkDebuffTurns: 0,
+      };
+      this.turn = 1;
+      this.phase = 'PLAYER_INPUT'; // PLAYER_INPUT | ANIMATING | FINISHED
+      this.subMenu = null;         // null | 'SKILL' | 'ANTI' | 'ITEM'
+      this.selectedIndex = 0;
+      this.subIndex = 0;
+      this.effects = [];
+      this.shakeTimer = 0;
+      this.logs = [];
+
+      const stats = AA.DATA.computePlayerStats(ctx.player);
+      const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, bossData.maxHp);
+
+      // バトル中の一時バフ・デバフ（変性状態）
+      this.buffs = {
+        defShieldTurns: stats.autoBarrier ? 2 : 0, // EFハンド＋Ca2+ で開幕自動バリア
+        chargeReady: false,    // 疎水コア圧縮（次攻撃2.2倍）
+        atkBoostTurns: 0,      // 触媒オーバードライブ
+        denaturedTurns: 0,     // 変性（攻防ダウン）
+        skillSealedTurns: 0,   // スキル封印
+      };
+
+      ctx.audio.playBossAlert();
+      ctx.unlockGlossary('denaturation');
+      ctx.unlockGlossary('competitive_inhibition');
+
+      this.addLog(bossData.introText, 'warn');
+      if (scaleMod.isWalled) {
+        this.addLog(
+          `🧱 警告【単位の壁】現在 ${scaleMod.playerUnit} 帯 vs ボス ${scaleMod.enemyUnit} 帯！与ダメ1/100・被ダメ10倍になるため、進化・レシピ完成後の再戦を推奨！`,
+          'warn'
+        );
+      }
+      if (stats.autoBarrier) {
+        this.addLog('✨ EFハンド＋Ca²⁺共鳴：自動防御バリアが展開された！', 'good');
+      }
+      if (stats.immuneAllStatus) {
+        this.addLog('✨ GFP 緑色蛍光バリア展開中：すべての変性・スキル封印を完全無効化！', 'good');
+      }
+      this.addLog('コマンドを選択しよう！（矢印/WASD＋Enter、またはクリック）', 'info');
+      this.renderCommandUI(ctx);
+      ctx.syncHud();
+    },
+
+    exit() {
+      this.subMenu = null;
+      document.getElementById('battle-telegraph').classList.add('hidden');
+      document.getElementById('battle-subcommands').classList.add('hidden');
+      document.getElementById('battle-commands').classList.remove('hidden');
+    },
+
+    addLog(text, cls = '') {
+      this.logs.push({ text, cls });
+      if (this.logs.length > 24) this.logs.shift();
+      const box = document.getElementById('battle-log');
+      if (!box) return;
+      box.innerHTML = this.logs
+        .map((l) => `<div class="battle-log-entry ${l.cls}">${this.escapeHtml(l.text)}</div>`)
+        .join('');
+      box.scrollTop = box.scrollHeight;
+    },
+
+    escapeHtml(s) {
+      return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    },
+
+    updateTelegraphBanner() {
+      const banner = document.getElementById('battle-telegraph');
+      if (!banner) return;
+      if (this.boss.telegraphing) {
+        banner.textContent = `⚠ 予兆：${this.boss.antiTelegraph}`;
+        banner.classList.remove('hidden');
+      } else if (this.buffs.denaturedTurns > 0 || this.buffs.skillSealedTurns > 0) {
+        banner.textContent = `⚡ 変性デバフ発生中！（アンチアビリティ → 再フォールディングで修復可能）`;
+        banner.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+      }
+    },
+
+    renderCommandUI(ctx) {
+      this.updateTelegraphBanner();
+      const cmdGrid = document.getElementById('battle-commands');
+      const subList = document.getElementById('battle-subcommands');
+      const disabled = this.phase !== 'PLAYER_INPUT';
+
+      if (!this.subMenu) {
+        subList.classList.add('hidden');
+        cmdGrid.classList.remove('hidden');
+
+        const mainCmds = [
+          {
+            id: 'ATTACK',
+            name: '⚔ こうげき',
+            desc: '共有結合アタック（残基数に比例）',
+            cls: '',
+          },
+          {
+            id: 'SKILL',
+            name: '🧪 スキル',
+            desc: this.buffs.skillSealedTurns > 0 ? '※ 変性により封印中！' : '分子間力・化学反応',
+            cls: '',
+            blocked: this.buffs.skillSealedTurns > 0,
+          },
+          {
+            id: 'ANTI',
+            name: '🛡 アンチアビリティ',
+            desc: '競合阻害 / 再フォールディング',
+            cls: 'anti',
+          },
+          {
+            id: 'ITEM',
+            name: '💊 アイテム / 撤退',
+            desc: 'ATP回復・バッファー・一時撤退',
+            cls: '',
+          },
+        ];
+
+        cmdGrid.innerHTML = mainCmds
+          .map(
+            (c, idx) => `
+          <button class="cmd-btn ${c.cls} ${idx === this.selectedIndex ? 'selected' : ''}"
+                  data-idx="${idx}" ${disabled || c.blocked ? 'disabled' : ''}>
+            <span class="cmd-name">${c.name}</span>
+            <span class="cmd-desc">${c.desc}</span>
+          </button>`
+          )
+          .join('');
+
+        cmdGrid.querySelectorAll('.cmd-btn').forEach((btn) => {
+          btn.onclick = () => {
+            if (this.phase !== 'PLAYER_INPUT') return;
+            const idx = Number(btn.dataset.idx);
+            this.selectedIndex = idx;
+            this.executeMainChoice(ctx, mainCmds[idx].id);
+          };
+        });
+      } else {
+        cmdGrid.classList.add('hidden');
+        subList.classList.remove('hidden');
+
+        const options = this.getSubOptions(ctx);
+        if (this.subIndex >= options.length) this.subIndex = 0;
+
+        subList.innerHTML = options
+          .map(
+            (opt, idx) => `
+          <button class="sub-cmd-btn ${idx === this.subIndex ? 'selected' : ''}"
+                  data-sub="${idx}" ${disabled || opt.disabled ? 'disabled' : ''}>
+            <span><strong>${opt.label}</strong> <small style="color:#94c7c1">${opt.desc}</small></span>
+            <span class="sub-cost">${opt.cost || ''}</span>
+          </button>`
+          )
+          .join('');
+
+        subList.querySelectorAll('.sub-cmd-btn').forEach((btn) => {
+          btn.onclick = () => {
+            if (this.phase !== 'PLAYER_INPUT') return;
+            const idx = Number(btn.dataset.sub);
+            const opt = options[idx];
+            if (!opt || opt.disabled) return;
+            opt.run();
+          };
+        });
+      }
+    },
+
+    getSubOptions(ctx) {
+      const p = ctx.player;
+      const options = [];
+
+      if (this.subMenu === 'SKILL') {
+        const skills = AA.DATA.getUnlockedSkills(p);
+        if (skills.length === 0) {
+          options.push({
+            label: '未解放（リボソーム合成でCys/His/Leu/Glu/Trpを連結）',
+            desc: '',
+            cost: '',
+            disabled: true,
+            run: () => {},
+          });
+        } else {
+          for (const sk of skills) {
+            const enough = p.atp >= sk.atpCost;
+            options.push({
+              label: sk.name,
+              desc: sk.desc,
+              cost: `ATP ${sk.atpCost}`,
+              disabled: !enough,
+              run: () => this.performPlayerAction(ctx, { type: 'SKILL', skill: sk }),
+            });
+          }
+        }
+      } else if (this.subMenu === 'ANTI') {
+        options.push({
+          label: '競合阻害（カウンター）',
+          desc: this.boss.telegraphing
+            ? '★ 予兆を打ち消し1ターン行動不能＋反撃！'
+            : 'ボスの強化を牽制＆小ダメージ（予兆時に絶大）',
+          cost: 'ATP 10',
+          disabled: p.atp < 10,
+          run: () => this.performPlayerAction(ctx, { type: 'COMPETITIVE_INHIBITION' }),
+        });
+        options.push({
+          label: '再フォールディング（構造修復）',
+          desc: '変性・スキル封印を完全修復＋HP40%回復',
+          cost: 'ATP 8',
+          disabled: p.atp < 8,
+          run: () => this.performPlayerAction(ctx, { type: 'REFOLD' }),
+        });
+      } else if (this.subMenu === 'ITEM') {
+        for (const item of Object.values(AA.DATA.ITEMS)) {
+          const count = p.items[item.id] || 0;
+          options.push({
+            label: item.name,
+            desc: item.desc,
+            cost: `残 ${count}`,
+            disabled: count <= 0,
+            run: () => this.performPlayerAction(ctx, { type: 'ITEM', item }),
+          });
+        }
+        options.push({
+          label: '一時撤退（安全地帯へ戻る）',
+          desc: '合成や装備を整えてから再挑戦する',
+          cost: '逃走',
+          disabled: false,
+          run: () => this.fleeBattle(ctx),
+        });
+      }
+
+      options.push({
+        label: '◀ もどる',
+        desc: '',
+        cost: 'Esc',
+        disabled: false,
+        run: () => {
+          ctx.audio.playCancel();
+          this.subMenu = null;
+          this.renderCommandUI(ctx);
+        },
+      });
+      return options;
+    },
+
+    executeMainChoice(ctx, id) {
+      ctx.audio.playConfirm();
+      if (id === 'ATTACK') {
+        this.performPlayerAction(ctx, { type: 'ATTACK' });
+      } else {
+        this.subMenu = id;
+        this.subIndex = 0;
+        this.renderCommandUI(ctx);
+      }
+    },
+
+    performPlayerAction(ctx, action) {
+      this.phase = 'ANIMATING';
+      this.subMenu = null;
+      this.renderCommandUI(ctx);
+
+      const p = ctx.player;
+      const stats = AA.DATA.computePlayerStats(p);
+      const { formatMol } = AA.DATA;
+
+      let atkMult = 1.0;
+      if (this.buffs.denaturedTurns > 0) atkMult *= 0.72;
+      if (this.buffs.atkBoostTurns > 0) atkMult *= 1.5;
+      if (this.buffs.chargeReady && (action.type === 'ATTACK' || action.type === 'SKILL')) {
+        atkMult *= 2.2;
+        this.buffs.chargeReady = false;
+      }
+
+      // 補酵素・レシピの会心＆単位スケール補正
+      const hasFAD = (p.equippedCoenzymes || []).includes('FAD');
+      const hasNAD = (p.equippedCoenzymes || []).includes('NAD_PLUS');
+      const hasZinc = (p.equippedCoenzymes || []).includes('ZINC_ION');
+      const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, this.boss.maxHp);
+      const critChance = Math.min(0.85, stats.critBonus + (hasFAD ? 0.28 : 0));
+      const isCrit = Math.random() < critChance;
+      const critMult = isCrit ? 1.45 : 1.0;
+
+      const calcDamage = (power = 1.0, pierce = false) => {
+        const raw = stats.atk * power * atkMult * critMult * (0.94 + Math.random() * 0.14);
+        const mitigation = pierce ? 0 : this.boss.def * 0.45;
+        const baseDmg = Math.max(Math.round(stats.atk * 0.25), Math.round(raw - mitigation));
+        return Math.max(1, Math.round(baseDmg * scaleMod.dmgOutMult));
+      };
+
+      if (action.type === 'ATTACK') {
+        const chainScale = 1 + Math.min(p.chain.length, 14) * 0.06;
+        const dmg = calcDamage(chainScale, false);
+        this.dealBossDamage(ctx, dmg, isCrit ? '★会心！' : '');
+        this.addLog(
+          `共有結合アタック！（残基数${p.chain.length}）${this.boss.name} に ${formatMol(dmg)} のダメージ！${isCrit ? '（会心！）' : ''}`,
+          'good'
+        );
+      } else if (action.type === 'SKILL') {
+        const sk = action.skill;
+        p.atp = Math.max(0, p.atp - sk.atpCost);
+        const skillBoost = hasNAD ? 1.35 : 1.0;
+
+        if (sk.type === 'buff_def') {
+          this.buffs.defShieldTurns = 3;
+          ctx.audio.playRefold();
+          this.spawnEffect(240, 320, '#facc15', 'S-S SHIELD!');
+          this.addLog(`「${sk.name}」発動！ジスルフィド結合が3ターン構造を鉄壁に守る！`, 'good');
+        } else if (sk.type === 'charge') {
+          this.buffs.chargeReady = true;
+          const heal = Math.round(stats.maxHp * 0.18);
+          p.hp = Math.min(stats.maxHp, p.hp + heal);
+          ctx.audio.playHeal();
+          this.spawnEffect(240, 320, '#fb923c', 'CORE CHARGE!');
+          this.addLog(`「${sk.name}」発動！次の攻撃威力が2.2倍になり、HPが ${formatMol(heal)} 回復！`, 'good');
+        } else if (sk.type === 'heal') {
+          const heal = Math.round(stats.maxHp * sk.healRatio);
+          p.hp = Math.min(stats.maxHp, p.hp + heal);
+          ctx.audio.playHeal();
+          this.spawnEffect(240, 320, '#34d399', `+${formatMol(heal)}`);
+          this.addLog(`「${sk.name}」発動！構造が安定し HPが ${formatMol(heal)} 回復！`, 'good');
+        } else if (sk.type === 'cleave_dispel') {
+          // 制限酵素 EcoRI 専用必殺：パリンドローム二本鎖切断
+          const dmg = calcDamage(sk.power * skillBoost, true);
+          let extraMsg = '';
+          if (this.boss.telegraphing) {
+            this.boss.telegraphing = false;
+            this.boss.stunnedTurns = 1;
+            extraMsg = 'さらに敵の予兆・強化を完全に断ち切った！';
+          }
+          ctx.audio.playRefold();
+          this.dealBossDamage(ctx, dmg, 'GAATTC切断!');
+          this.addLog(`✂ EcoRI「${sk.name}」！防御を完全切断し ${formatMol(dmg)} の超ダメージ！${extraMsg}`, 'good');
+        } else if (sk.type === 'debuff_multi') {
+          // 制限酵素 BamHI / HindIII 専用：粘着末端スラッシュ
+          let total = 0;
+          for (let h = 0; h < sk.hits; h++) {
+            total += calcDamage(sk.powerPerHit * skillBoost, true);
+          }
+          this.boss.atkDebuffTurns = 2;
+          this.dealBossDamage(ctx, total, '粘着末端2連!');
+          this.addLog(`✂ 「${sk.name}」発動！2連貫通で ${formatMol(total)} ダメージ＆2ターン敵攻撃力30%ダウン！`, 'good');
+        } else if (sk.type === 'multi') {
+          let total = 0;
+          for (let h = 0; h < sk.hits; h++) {
+            total += calcDamage(sk.powerPerHit * skillBoost, false);
+          }
+          this.dealBossDamage(ctx, total, `${sk.hits}HIT!`);
+          this.addLog(`「${sk.name}」発動！${sk.hits}連撃で合計 ${formatMol(total)} の大ダメージ！`, 'good');
+        } else {
+          const dmg = calcDamage(sk.power * skillBoost, Boolean(sk.pierce));
+          this.dealBossDamage(ctx, dmg, sk.pierce ? '防御貫通!' : '');
+          this.addLog(`「${sk.name}」発動！化学反応で ${formatMol(dmg)} のダメージ！`, 'good');
+        }
+      } else if (action.type === 'COMPETITIVE_INHIBITION') {
+        p.atp = Math.max(0, p.atp - 10);
+        if (this.boss.telegraphing) {
+          this.boss.telegraphing = false;
+          this.boss.stunnedTurns = 1;
+          const counterPower = hasZinc ? 2.1 : 1.55;
+          const dmg = calcDamage(counterPower, true);
+          ctx.audio.playRefold();
+          this.dealBossDamage(ctx, dmg, '競合阻害成功!');
+          this.addLog(
+            `⚡ 競合阻害が完璧に決まった！ボスの「${this.boss.antiName}」を完全に打ち消し、${formatMol(dmg)} のカウンターダメージ！`,
+            'good'
+          );
+        } else {
+          const dmg = calcDamage(0.85, true);
+          ctx.audio.playAttack();
+          this.dealBossDamage(ctx, dmg, '牽制阻害');
+          this.addLog(`競合阻害でボスの活性部位を牽制し、${formatMol(dmg)} のダメージ！（予兆ターンに使うと大技を封じられるぞ）`, 'info');
+        }
+      } else if (action.type === 'REFOLD') {
+        p.atp = Math.max(0, p.atp - 8);
+        this.buffs.denaturedTurns = 0;
+        this.buffs.skillSealedTurns = 0;
+        const healRatio = hasZinc ? 0.55 : 0.4;
+        const heal = Math.round(stats.maxHp * healRatio);
+        p.hp = Math.min(stats.maxHp, p.hp + heal);
+        ctx.audio.playRefold();
+        this.spawnEffect(240, 320, '#00f5d4', 'REFOLDED!');
+        this.addLog(`✨ 再フォールディング完了！変性・スキル封印をすべて修復し、HPが ${formatMol(heal)} 回復した！`, 'good');
+      } else if (action.type === 'ITEM') {
+        const it = action.item;
+        p.items[it.id] = Math.max(0, (p.items[it.id] || 0) - 1);
+        ctx.audio.playHeal();
+        if (it.id === 'ATP_CAPSULE') {
+          p.atp = stats.maxAtp;
+          this.spawnEffect(240, 320, '#38bdf8', 'ATP FULL!');
+          this.addLog('ATPカプセルを使用！MP(ATP)が全回復した！', 'good');
+        } else if (it.id === 'BUFFER_SOLUTION') {
+          const heal = Math.round(stats.maxHp * 0.65);
+          p.hp = Math.min(stats.maxHp, p.hp + heal);
+          this.buffs.denaturedTurns = 0;
+          this.buffs.skillSealedTurns = 0;
+          this.spawnEffect(240, 320, '#34d399', `+${formatMol(heal)}`);
+          this.addLog(`安定化バッファーを使用！HPが ${formatMol(heal)} 回復し、変性状態が解除された！`, 'good');
+        } else if (it.id === 'CATALYST_BOOST') {
+          this.buffs.atkBoostTurns = 3;
+          p.atp = Math.min(stats.maxAtp, p.atp + 20);
+          this.spawnEffect(240, 320, '#fbbf24', 'ATK UP!');
+          this.addLog('触媒オーバードライブ！3ターン攻撃力1.5倍＆ATP+20回復！', 'good');
+        }
+      }
+
+      ctx.syncHud();
+
+      // ボス撃破判定
+      if (this.boss.hp <= 0) {
+        this.phase = 'FINISHED';
+        setTimeout(() => this.handleVictory(ctx), 750);
+        return;
+      }
+
+      // 敵ターンへ
+      setTimeout(() => this.performBossTurn(ctx), 680);
+    },
+
+    dealBossDamage(ctx, dmg, tag = '') {
+      this.boss.hp = Math.max(0, this.boss.hp - dmg);
+      this.boss.hitFlash = 0.25;
+      this.shakeTimer = 0.22;
+      ctx.audio.playHit();
+      this.spawnEffect(650, 210, '#fef08a', `${tag ? tag + ' ' : ''}-${AA.DATA.formatMol(dmg)}`);
+    },
+
+    performBossTurn(ctx) {
+      if (ctx.stateMachine.getCurrentStateName() !== AA.STATES.BOSS_BATTLE) return;
+
+      const p = ctx.player;
+      const stats = AA.DATA.computePlayerStats(p);
+      const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, this.boss.maxHp);
+      const bossAtkDebuff = this.boss.atkDebuffTurns > 0 ? 0.7 : 1.0;
+      const { formatMol } = AA.DATA;
+
+      if (this.boss.stunnedTurns > 0) {
+        this.boss.stunnedTurns--;
+        this.addLog(`${this.boss.name} は構造が断ち切られ、動けない！`, 'info');
+      } else if (this.boss.telegraphing) {
+        // ボスの必殺アンチアビリティ発動！
+        this.boss.telegraphing = false;
+        let dmg = this.boss.atk * bossAtkDebuff * this.boss.antiMult;
+        const shieldMult = this.buffs.defShieldTurns > 0 ? 0.52 : 1.0;
+        const resistMult = 1 - stats.denatureResist * 0.65;
+        dmg = Math.max(Math.round(stats.maxHp * 0.08), Math.round((dmg - stats.def * 0.4) * shieldMult * resistMult));
+        dmg = Math.round(dmg * scaleMod.dmgInMult);
+
+        p.hp = Math.max(0, p.hp - dmg);
+        this.shakeTimer = 0.35;
+        ctx.audio.playDenature();
+        this.spawnEffect(240, 310, '#fb7185', scaleMod.isWalled ? `格差×10! -${formatMol(dmg)}` : `変性! -${formatMol(dmg)}`);
+
+        if (stats.immuneAllStatus) {
+          this.addLog(`✨ ${this.boss.name} の『${this.boss.antiName}』！（${formatMol(dmg)}ダメージ）だが GFP の緑色蛍光が変性・封印を完全無効化！`, 'good');
+        } else if (this.boss.antiEffect === 'seal_skills') {
+          this.buffs.skillSealedTurns = 2;
+          this.addLog(`💥 ${this.boss.name} の『${this.boss.antiName}』！${formatMol(dmg)} のダメージ＆スキルが2ターン封印された！`, 'warn');
+        } else if (this.boss.antiEffect === 'denature_all') {
+          this.buffs.denaturedTurns = 2;
+          if (this.buffs.defShieldTurns <= 0) this.buffs.skillSealedTurns = 1;
+          this.addLog(`🔥 ${this.boss.name} の『${this.boss.antiName}』！${formatMol(dmg)} のダメージ＆立体構造が変性した！`, 'warn');
+        } else {
+          this.buffs.denaturedTurns = 2;
+          this.buffs.skillSealedTurns = 2;
+          this.addLog(`☢ ${this.boss.name} の『${this.boss.antiName}』！${formatMol(dmg)} の大ダメージ＆変性・スキル封印！`, 'warn');
+        }
+      } else {
+        // 通常攻撃
+        const shieldMult = this.buffs.defShieldTurns > 0 ? 0.55 : 1.0;
+        const denaturePenalty = this.buffs.denaturedTurns > 0 ? 1.25 : 1.0;
+        const raw = this.boss.atk * bossAtkDebuff * (0.9 + Math.random() * 0.2) * shieldMult * denaturePenalty;
+        const dmg = Math.round(Math.max(Math.round(stats.maxHp * 0.04), Math.round(raw - stats.def * 0.55)) * scaleMod.dmgInMult);
+        p.hp = Math.max(0, p.hp - dmg);
+        this.shakeTimer = 0.2;
+        ctx.audio.playDamage();
+        this.spawnEffect(240, 310, '#fda4af', scaleMod.isWalled ? `格差×10! -${formatMol(dmg)}` : `-${formatMol(dmg)}`);
+        this.addLog(`${this.boss.name} の攻撃！ ${formatMol(dmg)} のダメージを受けた！`, 'warn');
+
+        if (this.turn % 3 === 2) {
+          this.boss.telegraphing = true;
+          ctx.audio.playBossAlert();
+          this.addLog(`⚠ 予兆：${this.boss.antiTelegraph}`, 'warn');
+        }
+      }
+
+      // 敗北チェック
+      if (p.hp <= 0) {
+        this.phase = 'FINISHED';
+        ctx.syncHud();
+        this.addLog('構造が限界に達した……！細胞質の村で再構成しよう（集めた原子や進行は失われません）。', 'warn');
+        setTimeout(() => {
+          const st = AA.DATA.computePlayerStats(p);
+          p.hp = st.maxHp;
+          p.atp = st.maxAtp;
+          p.areaId = 'CYTOPLASM';
+          p.x = 7.5 * AA.WORLD.TILE;
+          p.y = 11.5 * AA.WORLD.TILE;
+          p.trail = [];
+          ctx.transitionWithFade(AA.STATES.FIELD, {
+            postBattleMessage: '細胞質の村へ帰還した！メニューからリボソーム合成や構造進化をして再挑戦しよう！',
+          });
+        }, 1500);
+        return;
+      }
+
+      // ターン終了時のパッシブ回復（補酵素 / 基本ATP回復）＆バフ経過
+      p.atp = Math.min(stats.maxAtp, p.atp + stats.atpRegen);
+      if (stats.hpRegenRatio > 0) {
+        const regenHp = Math.round(stats.maxHp * stats.hpRegenRatio);
+        p.hp = Math.min(stats.maxHp, p.hp + regenHp);
+        this.addLog(`✨ 補酵素パッシブ効果：HP +${formatMol(regenHp)}、ATP +${stats.atpRegen} 回復！`, 'info');
+      }
+
+      if (this.buffs.defShieldTurns > 0) this.buffs.defShieldTurns--;
+      if (this.buffs.atkBoostTurns > 0) this.buffs.atkBoostTurns--;
+      if (this.buffs.denaturedTurns > 0) this.buffs.denaturedTurns--;
+      if (this.buffs.skillSealedTurns > 0) this.buffs.skillSealedTurns--;
+      if (this.boss.atkDebuffTurns > 0) this.boss.atkDebuffTurns--;
+
+      // EFハンド＋Ca2+ の3ターン毎自動防御バリア展開
+      if (stats.autoBarrier && this.turn % 3 === 0 && this.buffs.defShieldTurns === 0) {
+        this.buffs.defShieldTurns = 2;
+        this.addLog('✨ EFハンド＋Ca²⁺：防御バリアが自動で再展開された！', 'info');
+      }
+
+      this.turn++;
+      this.phase = 'PLAYER_INPUT';
+      this.renderCommandUI(ctx);
+      ctx.syncHud();
+    },
+
+    handleVictory(ctx) {
+      const p = ctx.player;
+      const r = this.boss.rewards;
+
+      ctx.audio.playLevelUp();
+      p.flags[r.unlockFlag] = true;
+
+      if (r.atoms) {
+        for (const [k, v] of Object.entries(r.atoms)) {
+          p.atoms[k] = (p.atoms[k] || 0) + v;
+        }
+      }
+      if (r.items) {
+        for (const [k, v] of Object.entries(r.items)) {
+          p.items[k] = (p.items[k] || 0) + v;
+        }
+      }
+      if (r.rare && !p.rares.includes(r.rare)) {
+        p.rares.push(r.rare);
+      }
+      if (r.coenzyme && !p.ownedCoenzymes.includes(r.coenzyme)) {
+        p.ownedCoenzymes.push(r.coenzyme);
+        ctx.unlockGlossary('coenzyme_holo');
+      }
+      if (this.boss.expReward) {
+        const lvUps = AA.DATA.grantExp(p, this.boss.expReward);
+        if (lvUps > 0) {
+          ctx.toast(`⬆ LEVEL UP! Lv.${p.level} に到達！`, 'gold');
+        }
+      }
+
+      const st = AA.DATA.computePlayerStats(p);
+      p.hp = st.maxHp;
+      p.atp = st.maxAtp;
+
+      this.addLog(`🎉 ${this.boss.defeatText}`, 'good');
+      ctx.toast(`🏆 撃破: ${this.boss.name}！`, 'gold');
+      ctx.saveGame(true);
+
+      setTimeout(() => {
+        ctx.transitionWithFade(AA.STATES.FIELD, {
+          postBattleMessage: this.boss.defeatText,
+          victoryEnding: this.boss.id === 'BOSS_CH4',
+        });
+      }, 1700);
+    },
+
+    fleeBattle(ctx) {
+      ctx.audio.playCancel();
+      const p = ctx.player;
+      // ボス位置から少し離して安全に戻す
+      p.x = Math.max(120, p.x - 95);
+      p.trail = [];
+      ctx.transitionWithFade(AA.STATES.FIELD, {
+        postBattleMessage: 'ボス戦から一時撤退した。合成や補酵素装備を整えて再挑戦しよう！',
+      });
+    },
+
+    spawnEffect(x, y, color, text) {
+      this.effects.push({ x, y, color, text, life: 1.15 });
+    },
+
+    update(ctx, dt) {
+      this.time += dt;
+      if (this.boss.hitFlash > 0) this.boss.hitFlash = Math.max(0, this.boss.hitFlash - dt);
+      if (this.shakeTimer > 0) this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+
+      for (let i = this.effects.length - 1; i >= 0; i--) {
+        const ef = this.effects[i];
+        ef.y -= 28 * dt;
+        ef.life -= dt;
+        if (ef.life <= 0) this.effects.splice(i, 1);
+      }
+    },
+
+    render(ctx, g) {
+      const { formatMol } = AA.DATA;
+
+      g.save();
+      if (this.shakeTimer > 0) {
+        g.translate((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9);
+      }
+
+      // バトル背景アリーナ
+      const bg = g.createRadialGradient(540, 220, 40, 480, 280, 560);
+      bg.addColorStop(0, this.boss.telegraphing ? '#3b0d1f' : '#0f2938');
+      bg.addColorStop(0.65, '#07141f');
+      bg.addColorStop(1, '#03080d');
+      g.fillStyle = bg;
+      g.fillRect(0, 0, 960, 600);
+
+      // パース付き生体グリッド床
+      g.strokeStyle = 'rgba(0, 245, 212, 0.12)';
+      g.lineWidth = 1;
+      for (let y = 260; y <= 460; y += 28) {
+        g.beginPath();
+        g.moveTo(0, y);
+        g.lineTo(960, y);
+        g.stroke();
+      }
+      for (let x = -200; x <= 1160; x += 80) {
+        g.beginPath();
+        g.moveTo(480 + (x - 480) * 0.3, 260);
+        g.lineTo(x, 460);
+        g.stroke();
+      }
+
+      // ボスの影＆ベクター描画（右上方）
+      g.fillStyle = 'rgba(0,0,0,0.45)';
+      g.beginPath();
+      g.ellipse(640, 310, 95, 22, 0, 0, Math.PI * 2);
+      g.fill();
+
+      AA.RIBBON.drawBossVector(
+        g,
+        640,
+        215,
+        this.boss,
+        this.time,
+        1.75,
+        this.boss.telegraphing,
+        this.boss.hitFlash
+      );
+
+      // ボス HP バー（上部中央）
+      const barW = 330;
+      const barX = 315;
+      const barY = 22;
+      g.fillStyle = 'rgba(6, 18, 28, 0.88)';
+      g.strokeStyle = '#fb7185';
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.roundRect(barX, barY, barW, 56, 8);
+      g.fill();
+      g.stroke();
+
+      g.fillStyle = '#ffffff';
+      g.font = 'bold 14px sans-serif';
+      g.textAlign = 'left';
+      g.fillText(`${this.boss.name}`, barX + 12, barY + 20);
+      g.fillStyle = '#fda4af';
+      g.font = '11px monospace';
+      g.textAlign = 'right';
+      g.fillText(`${formatMol(this.boss.hp)} / ${formatMol(this.boss.maxHp)}`, barX + barW - 12, barY + 20);
+
+      const ratio = Math.max(0, this.boss.hp / this.boss.maxHp);
+      g.fillStyle = '#1e293b';
+      g.fillRect(barX + 12, barY + 30, barW - 24, 12);
+      const hpG = g.createLinearGradient(barX + 12, 0, barX + barW - 12, 0);
+      hpG.addColorStop(0, '#e11d48');
+      hpG.addColorStop(1, '#fb923c');
+      g.fillStyle = hpG;
+      g.fillRect(barX + 12, barY + 30, (barW - 24) * ratio, 12);
+
+      // プレイヤーの進化リボンモデル（左下）
+      g.fillStyle = 'rgba(0,0,0,0.45)';
+      g.beginPath();
+      g.ellipse(240, 395, 76, 18, 0, 0, Math.PI * 2);
+      g.fill();
+
+      // ジスルフィドシールド演出
+      if (this.buffs.defShieldTurns > 0) {
+        g.save();
+        g.strokeStyle = '#facc15';
+        g.lineWidth = 3;
+        g.setLineDash([7, 5]);
+        g.beginPath();
+        g.arc(240, 325, 78, 0, Math.PI * 2);
+        g.stroke();
+        g.restore();
+      }
+
+      AA.RIBBON.drawHeroPortrait(g, 240, 325, ctx.player, this.time, 1.35);
+
+      // プレイヤーバフ表示
+      const badges = [];
+      if (this.buffs.defShieldTurns > 0) badges.push(`🛡 S-Sシールド(${this.buffs.defShieldTurns})`);
+      if (this.buffs.chargeReady) badges.push('🔥 疎水コア圧縮(2.2x)');
+      if (this.buffs.atkBoostTurns > 0) badges.push(`⚡ 触媒ブースト(${this.buffs.atkBoostTurns})`);
+      if (this.buffs.denaturedTurns > 0) badges.push(`☣ 変性(${this.buffs.denaturedTurns})`);
+      if (this.buffs.skillSealedTurns > 0) badges.push(`🔒 スキル封印(${this.buffs.skillSealedTurns})`);
+      if (badges.length > 0) {
+        g.fillStyle = '#fde68a';
+        g.font = 'bold 12px sans-serif';
+        g.textAlign = 'center';
+        g.fillText(badges.join('  '), 240, 424);
+      }
+
+      // 浮遊ダメージ・エフェクト
+      for (const ef of this.effects) {
+        g.save();
+        g.globalAlpha = Math.min(1, ef.life * 1.3);
+        g.fillStyle = ef.color;
+        g.font = 'bold 18px monospace';
+        g.textAlign = 'center';
+        g.shadowColor = '#000';
+        g.shadowBlur = 6;
+        g.fillText(ef.text, ef.x, ef.y);
+        g.restore();
+      }
+
+      g.restore();
+    },
+
+    handleKeyDown(ctx, e) {
+      if (this.phase !== 'PLAYER_INPUT') return;
+
+      if (!this.subMenu) {
+        if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+          this.selectedIndex = (this.selectedIndex + 1) % 4;
+          this.renderCommandUI(ctx);
+        } else if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+          this.selectedIndex = (this.selectedIndex + 3) % 4;
+          this.renderCommandUI(ctx);
+        } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+          this.selectedIndex = (this.selectedIndex + 2) % 4;
+          this.renderCommandUI(ctx);
+        } else if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+          this.selectedIndex = (this.selectedIndex + 2) % 4;
+          this.renderCommandUI(ctx);
+        } else if (e.code === 'Enter' || e.code === 'KeyZ' || e.code === 'Space') {
+          e.preventDefault();
+          const ids = ['ATTACK', 'SKILL', 'ANTI', 'ITEM'];
+          if (ids[this.selectedIndex] === 'SKILL' && this.buffs.skillSealedTurns > 0) {
+            ctx.audio.playCancel();
+            return;
+          }
+          this.executeMainChoice(ctx, ids[this.selectedIndex]);
+        }
+      } else {
+        const opts = this.getSubOptions(ctx);
+        if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+          this.subIndex = (this.subIndex + 1) % opts.length;
+          this.renderCommandUI(ctx);
+        } else if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+          this.subIndex = (this.subIndex + opts.length - 1) % opts.length;
+          this.renderCommandUI(ctx);
+        } else if (e.code === 'Escape' || e.code === 'KeyX') {
+          e.preventDefault();
+          ctx.audio.playCancel();
+          this.subMenu = null;
+          this.renderCommandUI(ctx);
+        } else if (e.code === 'Enter' || e.code === 'KeyZ' || e.code === 'Space') {
+          e.preventDefault();
+          const chosen = opts[this.subIndex];
+          if (chosen && !chosen.disabled) chosen.run();
+          else ctx.audio.playCancel();
+        }
+      }
+    },
+
+    handleKeyUp() {},
+  };
+
+  AA.BossBattleState = BossBattleState;
+})(window);
