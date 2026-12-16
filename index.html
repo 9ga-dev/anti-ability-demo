@@ -60,7 +60,10 @@
         <span id="hud-state-tag" class="state-tag">STATE: FIELD</span>
         <div class="hud-btn-group">
           <button id="btn-mute" class="mini-btn" title="サウンド ON/OFF">🔊 音ON</button>
-          <button id="btn-open-menu" class="mini-btn accent" title="メニュー (Esc / X)">☰ メニュー</button>
+          <button id="btn-open-menu" class="mini-btn accent menu-btn-wrap" title="メニュー (Esc / X)">
+            ☰ メニュー
+            <span id="menu-evo-badge" class="evo-alert-badge hidden">! 進化可能</span>
+          </button>
         </div>
       </div>
       <div class="atoms-grid">
@@ -91,18 +94,24 @@
     <!-- マイクラ風 リアルタイムアクションログ（画面左下・操作バーの少し上） -->
     <div id="action-chat-log" class="action-chat-log hidden" aria-live="polite"></div>
 
+    <!-- ホットバー用フローティングツールチップ（スロット直上に表示・操作非阻害） -->
+    <div id="hotbar-tooltip" class="floating-tooltip hidden" role="tooltip"></div>
+
+    <!-- 図鑑用フローティングドロップ確率ツールチップ -->
+    <div id="glossary-tooltip" class="floating-tooltip glossary-tooltip hidden" role="tooltip"></div>
+
     <!-- マイクラ風 クイックアイテム・ホットバー（1〜4キー即時使用・Hキー連動） -->
     <div id="hotbar" class="hotbar hidden">
-      <button class="hotbar-slot" data-slot="0" title="[1] ATPカプセルを即時使用">
+      <button class="hotbar-slot" data-slot="0">
         <span class="slot-key">1</span><span class="slot-icon">⚡</span><span class="slot-name">ATP</span><span id="hb-cnt-0" class="slot-count">0</span>
       </button>
-      <button class="hotbar-slot" data-slot="1" title="[2] pH緩衝液を即時使用">
+      <button class="hotbar-slot" data-slot="1">
         <span class="slot-key">2</span><span class="slot-icon">🧪</span><span class="slot-name">pH緩衝</span><span id="hb-cnt-1" class="slot-count">0</span>
       </button>
-      <button class="hotbar-slot" data-slot="2" title="[3] 分子シャペロンを即時使用">
+      <button class="hotbar-slot" data-slot="2">
         <span class="slot-key">3</span><span class="slot-icon">🔧</span><span class="slot-name">シャペロン</span><span id="hb-cnt-2" class="slot-count">0</span>
       </button>
-      <button class="hotbar-slot" data-slot="3" title="[4] プロテアーゼ阻害薬を即時使用">
+      <button class="hotbar-slot" data-slot="3">
         <span class="slot-key">4</span><span class="slot-icon">⚔</span><span class="slot-name">阻害薬</span><span id="hb-cnt-3" class="slot-count">0</span>
       </button>
     </div>
@@ -164,6 +173,7 @@
         <div class="title-actions">
           <button id="btn-new-game" class="primary-btn">▶ ニューゲーム</button>
           <button id="btn-continue-game" class="secondary-btn hidden">↺ つづきから</button>
+          <button id="btn-reset-save-title" class="secondary-btn danger-outline hidden">🗑 データ初期化 (1秒長押し)</button>
           <button id="btn-how-to-play" class="secondary-btn">？ 操作説明</button>
         </div>
         <div id="title-howto-panel" class="howto-box hidden">
@@ -188,6 +198,7 @@
         <header class="menu-header">
           <div class="menu-title-group">
             <h2>🗺 全8ステージ接続図 ＆ 現在エリア拡大マップ</h2>
+            <span class="state-tag">🌀 解放済みクリックで即ワープ</span>
           </div>
           <button id="btn-close-worldmap" class="mini-btn accent">✕ とじる (M / Esc)</button>
         </header>
@@ -221,6 +232,7 @@
           </div>
           <div class="menu-header-actions">
             <button id="btn-save-game" class="mini-btn">💾 セーブ</button>
+            <button id="btn-reset-save-menu" class="mini-btn danger">🗑 初期化(長押し)</button>
             <button id="btn-return-title" class="mini-btn danger">タイトルへ</button>
             <button id="btn-close-menu" class="mini-btn accent">✕ とじる (Esc)</button>
           </div>
@@ -230,11 +242,23 @@
           <button class="menu-tab" data-tab="ribosome">レシピ帳（配列合成）</button>
           <button class="menu-tab" data-tab="folding">構造進化・修復</button>
           <button class="menu-tab" data-tab="coenzyme">補酵素装備</button>
+          <button class="menu-tab" data-tab="warp">🌀 ワープ</button>
           <button class="menu-tab" data-tab="quests">クエスト</button>
           <button class="menu-tab" data-tab="glossary">分子メモ図鑑</button>
         </nav>
         <div id="menu-content" class="menu-content"></div>
       </div>
+    </div>
+    <!-- UIマイクロインタラクション層（リップル・バースト・フォーカスリング・ロック理由・カスタムカーソル・ルーペ） -->
+    <div id="ui-fx-layer" class="ui-fx-layer" aria-hidden="true"></div>
+    <div id="ui-focus-ring" class="ui-focus-ring" aria-hidden="true"></div>
+    <div id="ui-lock-tooltip" class="ui-lock-tooltip hidden" role="tooltip"></div>
+    <div id="ui-cursor-layer" class="ui-cursor-layer" aria-hidden="true">
+      <div id="cursor-follower" class="cursor-follower"></div>
+    </div>
+    <div id="ui-loupe" class="ui-loupe hidden" aria-hidden="true">
+      <canvas id="ui-loupe-canvas" width="128" height="128"></canvas>
+      <span id="ui-loupe-label" class="ui-loupe-label">2.2× RIBBON</span>
     </div>
   </div>
 
@@ -244,6 +268,7 @@
   <script src="js/data.js"></script>
   <script src="js/world.js"></script>
   <script src="js/ribbonRenderer.js"></script>
+  <script src="js/uiFx.js"></script>
   <script src="js/states/titleState.js"></script>
   <script src="js/states/fieldState.js"></script>
   <script src="js/states/bossBattleState.js"></script>

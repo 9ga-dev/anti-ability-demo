@@ -465,6 +465,15 @@ html, body {
   margin-top: 2px;
 }
 
+/* ボス戦時はフィールド専用HUDを確実に非表示（重なり完全防止） */
+#game-shell.boss-mode #minimap-box,
+#game-shell.boss-mode #hotbar,
+#game-shell.boss-mode #hotbar-tooltip,
+#game-shell.boss-mode #world-map-overlay,
+#game-shell.boss-mode #action-chat-log {
+  display: none !important;
+}
+
 /* マイクラ風クイックホットバー（1〜4キー） */
 .hotbar {
   position: absolute;
@@ -473,6 +482,7 @@ html, body {
   display: flex;
   gap: 5px;
   z-index: 26;
+  pointer-events: none;
 }
 
 .hotbar-slot {
@@ -480,9 +490,10 @@ html, body {
   width: 66px;
   height: 52px;
   cursor: pointer;
+  pointer-events: auto;
   border-radius: 7px;
   border: 1.5px solid rgba(45, 212, 191, 0.55);
-  background: rgba(6, 20, 30, 0.82);
+  background: rgba(6, 20, 30, 0.84);
   color: #ecfdf5;
   display: flex;
   flex-direction: column;
@@ -490,17 +501,216 @@ html, body {
   justify-content: center;
   padding: 2px;
   font-family: var(--font-sans);
-  transition: transform 0.1s, border-color 0.12s, background 0.12s;
+  transition: transform 0.1s, border-color 0.12s, background 0.12s, box-shadow 0.12s;
 }
 
 .hotbar-slot:hover {
   border-color: #00f5d4;
-  background: rgba(13, 46, 60, 0.94);
+  background: rgba(13, 52, 68, 0.96);
+  box-shadow: 0 0 12px rgba(0, 245, 212, 0.45);
   transform: translateY(-2px);
 }
 
 .hotbar-slot.empty {
-  opacity: 0.48;
+  opacity: 0.62;
+}
+
+.hotbar-slot.empty:hover {
+  opacity: 0.95;
+  border-color: #fde047;
+}
+
+/* フローティングツールチップ共通（ホットバー＆図鑑） */
+.floating-tooltip {
+  position: absolute;
+  z-index: 60;
+  pointer-events: none;
+  width: 276px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(5, 16, 24, 0.96);
+  border: 1.5px solid #2dd4bf;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.72), 0 0 14px rgba(0, 245, 212, 0.22);
+  color: #ecfdf5;
+  font-size: 11.5px;
+  line-height: 1.48;
+  animation: tooltipPop 0.14s ease-out;
+}
+
+.floating-tooltip.glossary-tooltip {
+  width: 332px;
+}
+
+@keyframes tooltipPop {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.tt-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.tt-title {
+  font-weight: 800;
+  font-size: 12.5px;
+  color: #00f5d4;
+}
+
+.tt-desc {
+  color: #d6efec;
+  font-size: 11.5px;
+  margin-bottom: 5px;
+}
+
+.tt-unowned {
+  color: #fbbf24;
+  font-size: 11px;
+  font-weight: 700;
+  margin-top: 4px;
+}
+
+.tt-drop-list {
+  margin: 5px 0 0 0;
+  padding: 6px 0 0 0;
+  list-style: none;
+  border-top: 1px solid rgba(45, 212, 191, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tt-drop-list li {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #cbd5e1;
+}
+
+.tt-drop-stage {
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.tt-drop-pct {
+  font-family: var(--font-mono);
+  color: #67e8f9;
+  font-weight: 800;
+}
+
+/* 図鑑：カテゴリーフィルター＆3〜4列レスポンシブカードグリッド */
+.catalog-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.filter-pill {
+  cursor: pointer;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(45, 212, 191, 0.38);
+  background: rgba(7, 22, 32, 0.88);
+  color: #94c7c1;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-family: var(--font-sans);
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.filter-pill.active,
+.filter-pill:hover {
+  background: rgba(13, 148, 136, 0.28);
+  border-color: #00f5d4;
+  color: #ffffff;
+}
+
+.drop-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.drop-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  text-align: center;
+  min-height: 104px;
+  padding: 10px 8px 8px;
+  border-radius: 9px;
+  background: rgba(6, 19, 29, 0.92);
+  border: 1.6px solid rgba(148, 163, 184, 0.45);
+  cursor: default;
+  transition: transform 0.12s, box-shadow 0.14s, border-color 0.14s, background 0.14s;
+}
+
+.drop-card:hover {
+  transform: translateY(-2px);
+  background: rgba(11, 34, 48, 0.98);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+}
+
+.drop-card.unowned {
+  opacity: 0.62;
+  filter: saturate(0.75);
+}
+
+.drop-card.unowned:hover {
+  opacity: 0.96;
+  filter: saturate(1);
+}
+
+/* レアリティ枠線＆アクセント */
+.drop-card.rarity-common { border-color: rgba(110, 231, 183, 0.55); }
+.drop-card.rarity-uncommon { border-color: rgba(56, 189, 248, 0.68); }
+.drop-card.rarity-rare { border-color: rgba(192, 132, 252, 0.78); box-shadow: inset 0 0 12px rgba(168, 85, 247, 0.12); }
+.drop-card.rarity-legendary { border-color: rgba(250, 204, 21, 0.9); box-shadow: inset 0 0 14px rgba(250, 204, 21, 0.16); }
+
+.drop-card-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 900;
+  color: #04131a;
+  margin-bottom: 5px;
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.45);
+}
+
+.drop-card-name {
+  font-size: 12px;
+  font-weight: 800;
+  color: #f8fafc;
+  line-height: 1.25;
+  margin-bottom: 5px;
+}
+
+.drop-card-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  color: #a7f3d0;
+}
+
+.drop-card.unowned .drop-card-badge {
+  background: rgba(71, 85, 105, 0.35);
+  border-color: rgba(148, 163, 184, 0.45);
+  color: #cbd5e1;
 }
 
 .slot-key {
@@ -571,6 +781,67 @@ html, body {
 
 .stage-node.cleared {
   border-color: rgba(16, 185, 129, 0.6);
+}
+
+.stage-node.warpable {
+  cursor: pointer;
+  transition: transform 0.12s, border-color 0.12s, background 0.12s;
+}
+
+.stage-node.warpable:hover {
+  transform: translateY(-2px);
+  border-color: #c084fc;
+  background: rgba(34, 20, 62, 0.92);
+}
+
+.stage-node.locked {
+  opacity: 0.48;
+}
+
+.warp-card-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px;
+}
+
+.warp-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 9px;
+  background: rgba(6, 20, 30, 0.92);
+  border: 1.5px solid rgba(45, 212, 191, 0.35);
+}
+
+.warp-card.current {
+  border-color: #00f5d4;
+  background: rgba(8, 44, 52, 0.85);
+}
+
+.warp-card.locked {
+  opacity: 0.5;
+  border-color: rgba(100, 116, 139, 0.4);
+}
+
+.warp-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.warp-card-title {
+  font-weight: 800;
+  font-size: 13.5px;
+  color: #ffffff;
+}
+
+.warp-card-meta {
+  font-size: 11.5px;
+  color: #94c7c1;
+  line-height: 1.45;
 }
 
 .stage-node-title {
@@ -1217,11 +1488,27 @@ kbd {
   font-family: var(--font-sans);
 }
 
-.action-btn:disabled {
-  opacity: 0.38;
+.action-btn:disabled,
+.action-btn.btn-locked {
+  opacity: 0.48;
   cursor: not-allowed;
   background: #1e293b;
   border-color: #475569;
+  color: #cbd5e1;
+}
+
+.action-btn.btn-locked {
+  white-space: normal;
+  text-align: center;
+  max-width: 230px;
+  line-height: 1.28;
+  font-size: 11px;
+  padding: 6px 10px;
+}
+
+.action-btn.btn-locked:hover {
+  opacity: 0.65;
+  border-color: #fb7185;
 }
 
 .glossary-item {
@@ -1291,4 +1578,342 @@ kbd {
   margin-bottom: 10px;
   color: #ffe4e6;
   font-size: 12px;
+}
+
+/* 進化可能アラートバッジ（右上メニューボタン＆構造進化タブ） */
+.menu-btn-wrap {
+  position: relative;
+  overflow: visible;
+}
+
+.mini-btn.has-evo-alert {
+  border-color: #fbbf24;
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.65);
+  animation: evoBtnPulse 1.5s ease-in-out infinite;
+}
+
+.evo-alert-badge {
+  position: absolute;
+  top: -10px;
+  right: -6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #fbbf24, #f97316);
+  color: #1c1003;
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  border: 1px solid #fef08a;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.85);
+  pointer-events: none;
+  animation: evoBadgeBounce 1.3s ease-in-out infinite;
+}
+
+.menu-tab.tab-evo-alert {
+  border-color: #fbbf24;
+  color: #fef08a;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.45);
+  animation: evoBtnPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes evoBtnPulse {
+  0%, 100% { box-shadow: 0 0 8px rgba(251, 191, 36, 0.45); }
+  50% { box-shadow: 0 0 16px rgba(251, 191, 36, 0.9); }
+}
+
+@keyframes evoBadgeBounce {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+
+/* ============================================================
+ * UIマイクロインタラクション（GPUアクセラレーション 60fps）
+ * ============================================================ */
+
+.secondary-btn.danger-outline {
+  border-color: rgba(251, 113, 133, 0.72);
+  color: #fecdd3;
+  background: rgba(68, 12, 26, 0.85);
+}
+
+.secondary-btn.danger-outline:hover {
+  background: rgba(112, 18, 42, 0.92);
+}
+
+/* ① リップル（波紋）＋ ラバーバンド（弾力） */
+.ui-fx-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 56;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.ui-ripple-clip {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ui-ripple-wave {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(0, 245, 212, 0.58) 0%, rgba(56, 189, 248, 0.34) 48%, rgba(0, 245, 212, 0) 75%);
+  transform: scale(0);
+  opacity: 0.95;
+  will-change: transform, opacity;
+  animation: uiRippleExpand 0.5s cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
+}
+
+@keyframes uiRippleExpand {
+  0% { transform: scale(0); opacity: 0.95; }
+  100% { transform: scale(1); opacity: 0; }
+}
+
+.ui-rubber {
+  will-change: transform;
+  animation: uiRubberSpring 0.34s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+
+@keyframes uiRubberSpring {
+  0% { transform: scale(1); }
+  28% { transform: scale(0.92, 0.92); }
+  62% { transform: scale(1.045, 1.03); }
+  84% { transform: scale(0.985, 0.99); }
+  100% { transform: scale(1); }
+}
+
+/* ② パーティクルバースト（粒子弾け） */
+.ui-burst-particle {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: uiParticleBurst 0.54s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes uiParticleBurst {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1.15);
+    opacity: 1;
+  }
+  70% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(var(--bx, 24px), var(--by, -24px), 0) scale(0.1);
+    opacity: 0;
+  }
+}
+
+/* ④ 長押しボタン（1.0秒誤操作防止ゲージ） */
+.hold-btn {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.hold-btn .hold-fill {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(244, 63, 94, 0.65), rgba(251, 191, 36, 0.78));
+  transform-origin: left center;
+  transform: scaleX(0);
+  pointer-events: none;
+  will-change: transform;
+  transition: transform 0.14s ease-out;
+  z-index: 0;
+}
+
+.hold-btn.holding .hold-fill {
+  transition: none;
+}
+
+.hold-btn .hold-label {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.hold-btn.holding {
+  border-color: #fbbf24 !important;
+  box-shadow: 0 0 12px rgba(251, 113, 133, 0.65);
+}
+
+/* ⑤ 禁止カーソル＆赤シェイク＆理由ツールチップ */
+button:disabled,
+.btn-locked,
+[aria-disabled="true"] {
+  cursor: not-allowed !important;
+}
+
+.ui-lock-shake {
+  will-change: transform;
+  border-color: #fb7185 !important;
+  box-shadow: 0 0 10px rgba(244, 63, 94, 0.55);
+  animation: uiLockShake 0.34s ease-in-out;
+}
+
+@keyframes uiLockShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-4px, 0, 0); }
+  40% { transform: translate3d(4px, 0, 0); }
+  60% { transform: translate3d(-3px, 0, 0); }
+  80% { transform: translate3d(3px, 0, 0); }
+}
+
+.ui-lock-tooltip {
+  position: absolute;
+  z-index: 62;
+  max-width: 280px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(45, 9, 20, 0.96);
+  border: 1.5px solid #fb7185;
+  color: #ffe4e6;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.38;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.65), 0 0 12px rgba(244, 63, 94, 0.35);
+  pointer-events: none;
+  white-space: normal;
+}
+
+/* ⑥ 発光フォーカスリング（キーボード操作の視認性向上） */
+.ui-focus-ring {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 58;
+  pointer-events: none;
+  border: 2.5px solid #00f5d4;
+  box-shadow: 0 0 14px rgba(0, 245, 212, 0.85), inset 0 0 8px rgba(0, 245, 212, 0.35);
+  opacity: 0;
+  will-change: transform, width, height, opacity;
+  transition:
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 0.16s ease,
+    opacity 0.14s ease;
+}
+
+.ui-focus-ring.visible {
+  opacity: 1;
+}
+
+button:focus-visible {
+  outline: 2px solid rgba(0, 245, 212, 0.7);
+  outline-offset: 2px;
+}
+
+/* ⑦ カスタムカーソルフォロワー＆トレイル＆スティッキー吸着 */
+.ui-cursor-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 65;
+  pointer-events: none;
+  overflow: hidden;
+  transition: opacity 0.2s ease;
+}
+
+.ui-cursor-layer.field-subtle {
+  opacity: 0.38;
+}
+
+.ui-cursor-layer.hud-hidden {
+  opacity: 0.14;
+}
+
+.cursor-follower {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.8px solid rgba(0, 245, 212, 0.88);
+  background: rgba(0, 245, 212, 0.08);
+  box-shadow: 0 0 12px rgba(0, 245, 212, 0.55);
+  opacity: 0;
+  will-change: transform, width, height, border-radius, opacity;
+  transition:
+    width 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 0.14s ease,
+    border-color 0.14s ease,
+    background 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.cursor-follower.sticky {
+  border-width: 2px;
+  border-color: rgba(110, 231, 183, 0.95);
+  background: rgba(0, 245, 212, 0.11);
+  box-shadow: 0 0 16px rgba(0, 245, 212, 0.65), inset 0 0 10px rgba(0, 245, 212, 0.16);
+}
+
+.cursor-follower.locked-cursor {
+  border-color: rgba(251, 113, 133, 0.92);
+  background: rgba(244, 63, 94, 0.14);
+  box-shadow: 0 0 12px rgba(244, 63, 94, 0.65);
+}
+
+.cursor-trail-dot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle, #6ee7b7 0%, #00f5d4 55%, rgba(0, 245, 212, 0) 100%);
+  box-shadow: 0 0 8px rgba(0, 245, 212, 0.7);
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+/* ⑧ 分子構造ルーペ（拡大鏡） */
+.ui-loupe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 128px;
+  height: 128px;
+  border-radius: 50%;
+  z-index: 66;
+  pointer-events: none;
+  overflow: hidden;
+  border: 2.5px solid #00f5d4;
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.72),
+    0 0 18px rgba(0, 245, 212, 0.55),
+    inset 0 0 14px rgba(0, 245, 212, 0.35);
+  will-change: transform;
+}
+
+.ui-loupe canvas {
+  display: block;
+  width: 128px;
+  height: 128px;
+}
+
+.ui-loupe-label {
+  position: absolute;
+  bottom: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(3, 12, 20, 0.86);
+  border: 1px solid rgba(0, 245, 212, 0.55);
+  color: #6ee7b7;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
 }

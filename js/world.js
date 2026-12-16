@@ -157,9 +157,9 @@
     { id: 'ROUGH_ER', stage: 3, name: '粗面小胞体の街道', levelRange: 'Lv.23〜35', recLv: 32, tier: 'nmol帯', aminoTheme: '極性・含硫アミノ酸(S初登場)', clearFlag: 'ch2_cleared', color: '#f59e0b' },
     { id: 'LYSOSOME', stage: 4, name: 'リソソームの酸性廃墟', levelRange: 'Lv.36〜48', recLv: 45, tier: 'nmol→μmol', aminoTheme: '強酸pH環境＆緩衝戦', clearFlag: 's4_cleared', color: '#84cc16' },
     { id: 'GOLGI', stage: 5, name: 'ゴルジ体の試練場', levelRange: 'Lv.49〜60', recLv: 58, tier: 'μmol帯', aminoTheme: '荷電・環状＆フォールディング', clearFlag: 'ch3_cleared', color: '#10b981' },
-    { id: 'MITOCHONDRIA', stage: 6, name: 'ミトコンドリア内膜', levelRange: 'Lv.61〜72', recLv: 70, tier: 'μmol→mmol', aminoTheme: '電子伝達レーザー地帯', clearFlag: 's6_cleared', color: '#60a5fa' },
+    { id: 'MITOCHONDRIA', stage: 6, name: 'ミトコンドリア内膜', levelRange: 'Lv.61〜72', recLv: 70, tier: 'μmol上位', aminoTheme: '電子伝達レーザー＆ホロ酵素準備', clearFlag: 's6_cleared', color: '#60a5fa' },
     { id: 'NUCLEAR_PORE', stage: 7, name: '核膜孔の回廊', levelRange: 'Lv.73〜84', recLv: 80, tier: 'mmol帯', aminoTheme: '芳香族・分岐鎖＆Tier 3完成', clearFlag: 's7_cleared', color: '#a78bfa' },
-    { id: 'ACTIVE_SITE', stage: 8, name: '活性中心の深淵', levelRange: 'Lv.85〜95', recLv: 88, tier: 'mmol最終', aminoTheme: 'ホロ酵素最終決戦', clearFlag: 'game_cleared', color: '#fb7185' },
+    { id: 'ACTIVE_SITE', stage: 8, name: '活性中心の深淵', levelRange: 'Lv.85〜95', recLv: 90, tier: 'mmol最終', aminoTheme: 'ホロ酵素最終決戦', clearFlag: 'game_cleared', color: '#fb7185' },
   ];
 
   const AREAS = {
@@ -310,7 +310,7 @@
       grid: buildStage6Map(),
       safeZone: { x0: 1, y0: 8, x1: 9, y1: 18 },
       npcs: [
-        { id: 's6_guide', name: '電子伝達ガイド分子', role: 'レーザー回避＆Lv.60補酵素解放ガイド', x: 5.5 * TILE, y: 10.5 * TILE, color: '#60a5fa', icon: 'e⁻', onInteract: 's6_guide' },
+        { id: 's6_guide', name: '電子伝達ガイド分子', role: 'レーザー回避＆Lv.65ホロ酵素化ガイド', x: 5.5 * TILE, y: 10.5 * TILE, color: '#60a5fa', icon: 'e⁻', onInteract: 's6_guide' },
         { id: 'atp_spirit_s6', name: 'ATPの精霊（内膜）', role: 'HP・ATP・pH全回復', x: 5.5 * TILE, y: 15.5 * TILE, color: '#38bdf8', icon: '⚡', onInteract: 'atp_heal' },
       ],
       objects: [

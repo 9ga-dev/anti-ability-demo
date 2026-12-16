@@ -55,6 +55,7 @@
         s6_cleared: false,
         s7_cleared: false,
         folding_unlocked: false,
+        holo_unlocked: false,
         game_cleared: false,
       },
       quests: {
@@ -62,6 +63,7 @@
         sulfur_hunt: 'not_started',
         coenzyme_hunter: 'not_started',
       },
+      unlockedStages: [1],
       glossary: ['amino_acid', 'atp'],
     };
   }
@@ -79,6 +81,7 @@
       stateMachine: null,
       hudHidden: false,
       worldMapOpen: false,
+      _notifiedEvoId: null,
       _obtainBatch: new Map(),
       _obtainBatchTimer: null,
 
@@ -270,23 +273,111 @@
         }
       },
 
+      /** ステージ到達時に転移ポイント（ファストトラベル）を自動登録 */
+      registerUnlockedStage(stageNum) {
+        if (!Number.isFinite(stageNum)) return false;
+        if (!Array.isArray(this.player.unlockedStages)) {
+          this.player.unlockedStages = [1];
+        }
+        if (this.player.unlockedStages.includes(stageNum)) return false;
+        this.player.unlockedStages.push(stageNum);
+        this.player.unlockedStages.sort((a, b) => a - b);
+        this.pushChatLog(`🌀 [転移ポイント登録] Stage ${stageNum} の転移座標を記録した！`, 'recipe');
+        return true;
+      },
+
+      /** 解放済みステージへ即座に細胞内ファストトラベルを実行（ボス戦中は不可） */
+      warpToStage(areaId) {
+        const curState = this.stateMachine && this.stateMachine.getCurrentStateName();
+        if (curState === AA.STATES.BOSS_BATTLE) {
+          this.audio.playCancel();
+          return false;
+        }
+        const targetArea = AA.WORLD.AREAS[areaId];
+        if (!targetArea) return false;
+
+        const unlocked = Array.isArray(this.player.unlockedStages) ? this.player.unlockedStages : [1];
+        if (!unlocked.includes(targetArea.stage)) {
+          this.audio.playCancel();
+          return false;
+        }
+
+        const stageMeta = AA.WORLD.STAGE_ORDER.find((s) => s.id === areaId);
+        const stageTitle = stageMeta ? stageMeta.name : targetArea.name;
+
+        // 全体マップが開いていれば閉じる
+        if (this.worldMapOpen) {
+          this.worldMapOpen = false;
+          const wm = document.getElementById('world-map-overlay');
+          if (wm) wm.classList.add('hidden');
+        }
+
+        if (this.player.areaId === areaId) {
+          if (curState === AA.STATES.MENU) {
+            this.stateMachine.transition(AA.STATES.FIELD);
+          }
+          return false;
+        }
+
+        this.player.areaId = areaId;
+        this.player.x = targetArea.safeSpawn.x;
+        this.player.y = targetArea.safeSpawn.y;
+        this.player.trail = [];
+        this.player.envPh = 7.4;
+
+        this.audio.playWarp();
+        this.saveGame(true);
+        const arrivalMsg = `🌀 Stage ${targetArea.stage}『${stageTitle}』へ細胞内転移した！`;
+        this.pushChatLog(`🌀 [細胞内転移] Stage ${targetArea.stage}『${stageTitle}』へワープした！`, 'recipe');
+
+        if (curState === AA.STATES.MENU) {
+          this.transitionWithFade(AA.STATES.FIELD, {
+            respawnMobs: true,
+            warpEffect: true,
+            postBattleMessage: arrivalMsg,
+          });
+        } else if (curState === AA.STATES.FIELD && AA.FieldState && typeof AA.FieldState.applyWarpArrival === 'function') {
+          AA.FieldState.applyWarpArrival(this, arrivalMsg);
+        }
+        return true;
+      },
+
       renderWorldMapOverlay() {
         const listEl = document.getElementById('world-stage-list');
         const p = this.player;
+        const unlocked = Array.isArray(p.unlockedStages) ? p.unlockedStages : [1];
         if (listEl) {
           listEl.innerHTML = AA.WORLD.STAGE_ORDER.map((s) => {
             const isCur = p.areaId === s.id;
+            const isUnlocked = unlocked.includes(s.stage);
             const cleared = Boolean(p.flags && p.flags[s.clearFlag]);
+            const canWarp = isUnlocked && !isCur;
+            const statusText = isCur
+              ? '📍 現在地'
+              : canWarp
+                ? `${cleared ? '✅ ' : ''}🌀 クリックでワープ`
+                : '🔒 未到達';
             return `
-              <div class="stage-node ${isCur ? 'current' : ''} ${cleared ? 'cleared' : ''}">
-                <div class="stage-node-title" style="color:${s.color}">
-                  Stage ${s.stage}：${s.name} ${isCur ? '📍' : cleared ? '✅' : ''}
+              <div class="stage-node ${isCur ? 'current' : ''} ${cleared ? 'cleared' : ''} ${canWarp ? 'warpable' : ''} ${!isUnlocked ? 'locked' : ''}" ${canWarp ? `data-warp-area="${s.id}" role="button" tabindex="0"` : ''}>
+                <div class="stage-node-title" style="color:${isUnlocked ? s.color : '#94a3b8'}">
+                  Stage ${s.stage}：${s.name}
+                  <span style="float:right;font-size:10px;color:${isCur ? '#6ee7b7' : canWarp ? '#67e8f9' : '#94a3b8'};">${statusText}</span>
                 </div>
                 <div class="stage-node-meta">${s.levelRange}（ボス推奨Lv.${s.recLv}）｜${s.tier}</div>
-                <div class="stage-node-meta">${s.aminoTheme}</div>
+                <div class="stage-node-meta">${isUnlocked ? s.aminoTheme : '前のステージのゲートから到達するとワープ解放'}</div>
               </div>
             `;
           }).join('');
+
+          listEl.querySelectorAll('.stage-node.warpable').forEach((node) => {
+            node.onclick = () => this.warpToStage(node.dataset.warpArea);
+            node.onkeydown = (ev) => {
+              if (ev.code === 'Enter' || ev.code === 'Space') {
+                ev.preventDefault();
+                this.warpToStage(node.dataset.warpArea);
+              }
+            };
+          });
         }
         const zCanvas = document.getElementById('world-map-canvas');
         if (zCanvas && AA.FieldState && typeof AA.FieldState.drawMinimapTo === 'function') {
@@ -309,11 +400,13 @@
         const chatLog = document.getElementById('action-chat-log');
         const miniBox = document.getElementById('minimap-box');
         const hotbar = document.getElementById('hotbar');
+        const hotTooltip = document.getElementById('hotbar-tooltip');
         if (!isField) {
           restorePill.classList.add('hidden');
           if (chatLog) chatLog.classList.add('hidden');
           if (miniBox) miniBox.classList.add('hidden');
           if (hotbar) hotbar.classList.add('hidden');
+          if (hotTooltip) hotTooltip.classList.add('hidden');
           return;
         }
         const inDialogue = Boolean(AA.FieldState.dialogue);
@@ -325,6 +418,7 @@
           if (chatLog) chatLog.classList.add('hidden');
           if (miniBox) miniBox.classList.add('hidden');
           if (hotbar) hotbar.classList.add('hidden');
+          if (hotTooltip) hotTooltip.classList.add('hidden');
         } else {
           hudL.classList.remove('hidden');
           hudR.classList.remove('hidden');
@@ -333,6 +427,7 @@
           if (chatLog) chatLog.classList.toggle('hidden', inDialogue);
           if (miniBox) miniBox.classList.remove('hidden');
           if (hotbar) hotbar.classList.toggle('hidden', inDialogue);
+          if (inDialogue && hotTooltip) hotTooltip.classList.add('hidden');
         }
       },
 
@@ -341,6 +436,21 @@
           return Boolean(localStorage.getItem(SAVE_KEY));
         } catch {
           return false;
+        }
+      },
+
+      resetSaveData() {
+        try {
+          localStorage.removeItem(SAVE_KEY);
+        } catch (err) {
+          console.warn('セーブ削除失敗:', err);
+        }
+        this.player = createInitialPlayer();
+        this._notifiedEvoId = null;
+        this.audio.playCancel();
+        this.toast('🗑 セーブデータを初期化しました', 'rose');
+        if (this.stateMachine) {
+          this.stateMachine.transition(AA.STATES.TITLE);
         }
       },
 
@@ -393,8 +503,39 @@
           if (!AA.WORLD.AREAS[this.player.areaId]) {
             this.player.areaId = 'CYTOPLASM';
           }
-          // マップ拡張による壁埋まり防止：現在座標が壁なら安全スポーン地点へ自動補正
+          // 既存セーブ互換：現在エリアおよび撃破済みフラグから到達済みステージ（unlockedStages）を安全補完
           const curArea = AA.WORLD.AREAS[this.player.areaId];
+          const stageSet = new Set([1]);
+          if (Array.isArray(loaded.unlockedStages)) {
+            for (const s of loaded.unlockedStages) {
+              const n = Number(s);
+              if (Number.isInteger(n) && n >= 1 && n <= 8) stageSet.add(n);
+            }
+          }
+          for (let s = 1; s <= (curArea.stage || 1); s++) {
+            stageSet.add(s);
+          }
+          const flagUnlockMap = [
+            ['ch1_cleared', 2],
+            ['s2_cleared', 3],
+            ['ch2_cleared', 4],
+            ['s4_cleared', 5],
+            ['ch3_cleared', 6],
+            ['s6_cleared', 7],
+            ['s7_cleared', 8],
+          ];
+          for (const [flagKey, unlockedStage] of flagUnlockMap) {
+            if (this.player.flags[flagKey]) stageSet.add(unlockedStage);
+          }
+          this.player.unlockedStages = Array.from(stageSet).sort((a, b) => a - b);
+
+          // 既存セーブ互換：既に補酵素装備済みのプレイヤーはホロ酵素化フラグも自動補完
+          if (this.player.equippedCoenzymes.length > 0) {
+            this.player.flags.holo_unlocked = true;
+          }
+          this._notifiedEvoId = null;
+
+          // マップ拡張による壁埋まり防止：現在座標が壁なら安全スポーン地点へ自動補正
           if (AA.WORLD.isTileBlocked(curArea, this.player.x, this.player.y)) {
             this.player.x = curArea.safeSpawn.x;
             this.player.y = curArea.safeSpawn.y;
@@ -421,6 +562,7 @@
       startNewGame() {
         this.audio.playLevelUp();
         this.player = createInitialPlayer();
+        this._notifiedEvoId = null;
         this.transitionWithFade(AA.STATES.FIELD, { introDialogue: true });
       },
 
@@ -480,15 +622,19 @@
       getCurrentMainQuestText() {
         const f = this.player.flags;
         const lv = this.player.level || 1;
+        const pendingEvo = AA.DATA.getPendingEvolution(this.player);
+        if (pendingEvo) {
+          return `✨ 進化可能！メニュー「構造進化」で${pendingEvo.targetName}を実行しよう！`;
+        }
         if (f.game_cleared) return '🏆 全8ステージ制覇！隠しレシピ・図鑑コンプを楽しもう';
-        if (!f.ch1_cleared) return 'Stage 1：Lv.10を目安に合成し『巨大ミスフォールド体』を倒そう';
-        if (!f.s2_cleared) return lv < 15 ? 'Stage 2：解糖系の水路でLv.15にし二次構造(nmol)を解放しよう' : 'Stage 2：中ボス『ホスホフルクト異常体』(推奨Lv.20)を倒そう';
-        if (!f.ch2_cleared) return 'Stage 3：粗面小胞体の街道で硫黄Sを集め『熱波スライム』(推奨Lv.32)を倒そう';
-        if (!f.s4_cleared) return 'Stage 4：リソソーム廃墟でpH緩衝液を活用し『強酸ハイドロラーゼ』(推奨Lv.45)を倒そう';
-        if (!f.ch3_cleared) return !this.player.folded ? 'Stage 5：Lv.40+＆神殿でフォールディング(μmol)し『プロテアーゼ』へ挑もう' : 'Stage 5：ボス『分解酵素プロテアーゼ』(推奨Lv.58)を倒してヘム鉄を得よう';
-        if (!f.s6_cleared) return 'Stage 6：Lv.60で補酵素装備(mmol)を解放し『活性酸素シトクロム』(推奨Lv.70)を倒そう';
-        if (!f.s7_cleared) return 'Stage 7：核膜孔の回廊でTier 3レシピを完成させ『クロマチン変異複合体』(推奨Lv.80)を倒そう';
-        return 'Stage 8：活性中心の深淵でラスボス『不可逆的阻害剤 Ω』(推奨Lv.88)を撃破せよ！';
+        if (!f.ch1_cleared) return 'Stage 1：Lv.10を目安に合成し『巨大ミスフォールド体』(pmol帯)を倒そう';
+        if (!f.s2_cleared) return lv < 15 ? 'Stage 2：解糖系の水路でLv.15にし二次構造(nmol昇格)を解放しよう' : 'Stage 2：中ボス『ホスホフルクト異常体』(推奨Lv.20・nmol帯)を倒そう';
+        if (!f.ch2_cleared) return 'Stage 3：粗面小胞体の街道で硫黄Sを集め『熱波スライム』(推奨Lv.32・nmol帯)を倒そう';
+        if (!f.s4_cleared) return !this.player.folded ? 'Stage 4：Lv.38でフォールディング(μmol昇格)し『強酸ハイドロラーゼ』(推奨Lv.45)へ挑もう' : 'Stage 4：リソソーム廃墟で『強酸ハイドロラーゼ』(推奨Lv.45・μmol帯)を倒そう';
+        if (!f.ch3_cleared) return 'Stage 5：ボス『分解酵素プロテアーゼ』(推奨Lv.58・μmol帯)を倒してヘム鉄を得よう';
+        if (!f.s6_cleared) return 'Stage 6：『活性酸素シトクロム』(推奨Lv.70・μmol帯)を倒し Lv.65でホロ酵素化しよう';
+        if (!f.s7_cleared) return 'Stage 7：ホロ酵素＋補酵素装備(mmol昇格)で『クロマチン変異複合体』(推奨Lv.80)を倒そう';
+        return 'Stage 8：活性中心の深淵でラスボス『不可逆的阻害剤 Ω』(推奨Lv.90・mmol帯)を撃破せよ！';
       },
 
       syncHud() {
@@ -515,19 +661,28 @@
         document.getElementById('hud-exp-fill').style.width = `${expPct}%`;
         document.getElementById('hud-exp-text').textContent = lv >= MAX_LEVEL ? 'MAX' : `${p.exp || 0}/${nextExp}`;
 
-        // 水素結合耐久度（H-Bond）表示
+        // 水素結合耐久度（H-Bond）表示（70%未満:-20% / 40%未満:-50%＆レシピ半減）
         const hPill = document.getElementById('hud-hbond-pill');
         if (hPill) {
-          hPill.textContent = `H結合 ${st.currentHBonds}/${st.maxHBonds}${st.hBondUnstable ? '!' : ''}`;
-          hPill.className = `env-pill ${st.hBondUnstable ? 'danger' : st.currentHBonds < st.maxHBonds ? 'warn' : 'ok'}`;
+          const hSuffix = st.hBondCritical ? '(-50%)' : st.hBondUnstable ? '(-20%)' : '';
+          hPill.textContent = `H結合 ${st.currentHBonds}/${st.maxHBonds}${hSuffix}`;
+          hPill.className = `env-pill ${st.hBondCritical ? 'danger' : st.hBondUnstable ? 'warn' : st.currentHBonds < st.maxHBonds ? 'warn' : 'ok'}`;
+          hPill.title = st.hBondCritical
+            ? 'H結合40%未満：攻防-50%＆レシピ効果半減（Rキーまたは分子シャペロンで修復）'
+            : st.hBondUnstable
+              ? 'H結合70%未満：攻防-20%低下中（Rキーまたは分子シャペロンで修復）'
+              : 'Rキーで原子消費修復';
         }
 
-        // 周辺環境 pH 表示
+        // 周辺環境 pH 表示（正常値 7.2〜7.6 外で毎ターン/毎秒5%スリップ＆ATP消費1.5倍）
         const phPill = document.getElementById('hud-ph-pill');
         if (phPill) {
           const ps = st.phStatus;
           phPill.textContent = `pH ${ps.ph.toFixed(1)} ${ps.label.replace(/\(.*\)/, '')}`;
-          phPill.className = `env-pill ${ps.state.includes('danger') ? 'danger' : ps.state !== 'normal' ? 'warn' : 'ok'}`;
+          phPill.className = `env-pill ${ps.slipDamageRatio > 0 ? 'danger' : 'ok'}`;
+          phPill.title = ps.slipDamageRatio > 0
+            ? 'pH異常(7.2〜7.6外)：毎ターン/毎秒5%変性スリップ＆ATP消費1.5倍（BキーでpH緩衝液を使用）'
+            : 'BキーでpH緩衝液を使用';
         }
 
         for (const sym of ['C', 'H', 'O', 'N', 'S']) {
@@ -536,6 +691,25 @@
 
         document.getElementById('hud-quest-text').textContent = this.getCurrentMainQuestText();
         document.getElementById('hud-state-tag').textContent = `STATE: ${this.stateMachine.getCurrentStateName()}`;
+
+        // 進化可能アラート（Lv.15 / Lv.38 / Lv.65 未進化時に右上メニューボタンのバッジ＆チャットログで案内）
+        const pendingEvo = AA.DATA.getPendingEvolution(p);
+        const menuBtn = document.getElementById('btn-open-menu');
+        const evoBadge = document.getElementById('menu-evo-badge');
+        if (evoBadge) evoBadge.classList.toggle('hidden', !pendingEvo);
+        if (menuBtn) menuBtn.classList.toggle('has-evo-alert', Boolean(pendingEvo));
+        if (pendingEvo) {
+          const curStateName = this.stateMachine && this.stateMachine.getCurrentStateName();
+          if (curStateName === AA.STATES.FIELD && this._notifiedEvoId !== pendingEvo.id) {
+            this._notifiedEvoId = pendingEvo.id;
+            this.pushChatLog(
+              '✨ [進化可能] レベル条件を達成！メニューの「構造進化」から上位構造（単位昇格）へ進化できます！',
+              'levelup'
+            );
+          }
+        } else {
+          this._notifiedEvoId = null;
+        }
 
         // ホットバー個数同期
         const hotIds = ['ATP_CAPSULE', 'PH_BUFFER', 'MOLECULAR_CHAPERONE', 'PROTEASE_INHIBITOR'];
@@ -585,8 +759,14 @@
     const openMenuBtn = document.getElementById('btn-open-menu');
     const restorePill = document.getElementById('hud-restore-pill');
     const chatLog = document.getElementById('action-chat-log');
+    const miniBox = document.getElementById('minimap-box');
+    const hotbar = document.getElementById('hotbar');
+    const hotTooltip = document.getElementById('hotbar-tooltip');
+    const glossTooltip = document.getElementById('glossary-tooltip');
+    const worldMapEl = document.getElementById('world-map-overlay');
 
     shell.classList.toggle('field-mode', stateName === S.FIELD);
+    shell.classList.toggle('boss-mode', stateName === S.BOSS_BATTLE);
     titleEl.classList.toggle('hidden', stateName !== S.TITLE);
     menuEl.classList.toggle('hidden', stateName !== S.MENU);
 
@@ -595,7 +775,18 @@
     hudR.classList.toggle('hidden', !showHud);
     bottom.classList.toggle('hidden', !showHud);
     restorePill.classList.add('hidden');
-    if (chatLog) chatLog.classList.toggle('hidden', stateName !== S.FIELD);
+
+    if (stateName !== S.FIELD) {
+      if (ctx) ctx.worldMapOpen = false;
+      if (worldMapEl) worldMapEl.classList.add('hidden');
+      if (chatLog) chatLog.classList.add('hidden');
+      if (miniBox) miniBox.classList.add('hidden');
+      if (hotbar) hotbar.classList.add('hidden');
+      if (hotTooltip) hotTooltip.classList.add('hidden');
+    }
+    if (stateName !== S.MENU && glossTooltip) {
+      glossTooltip.classList.add('hidden');
+    }
 
     fieldBar.classList.toggle('hidden', stateName !== S.FIELD || !dialogue.classList.contains('hidden'));
     if (stateName === S.FIELD && !AA.FieldState.dialogue) {
@@ -605,7 +796,7 @@
     battle.classList.toggle('hidden', stateName !== S.BOSS_BATTLE);
     openMenuBtn.classList.toggle('hidden', stateName !== S.FIELD);
 
-    if (stateName === S.FIELD && ctx) {
+    if (ctx) {
       ctx.applyFieldHudVisibility();
     }
   }
@@ -624,7 +815,15 @@
     sm.onTransition((nextState) => {
       syncDomForState(nextState, ctx);
       ctx.syncHud();
+      if (AA.UIFX) {
+        AA.UIFX.hideFocusRing();
+        AA.UIFX.hideLockTooltip();
+      }
     });
+
+    if (AA.UIFX) {
+      AA.UIFX.init(ctx);
+    }
 
     document.getElementById('hud-restore-pill').onclick = () => {
       if (sm.getCurrentStateName() === AA.STATES.FIELD && ctx.hudHidden) {
@@ -634,12 +833,78 @@
 
     document.getElementById('minimap-box').onclick = () => ctx.toggleWorldMap();
     document.getElementById('btn-close-worldmap').onclick = () => ctx.toggleWorldMap(false);
+
+    // ホットバー（1〜4）クリック＆ホバーツールチップ制御
+    const HOTBAR_INFO = [
+      {
+        itemId: 'ATP_CAPSULE',
+        title: '⚡ ATPカプセル（[1]キーで使用）',
+        desc: 'MP（ATP）を即座に回復するエネルギー源。スキル連発や探索時のATP枯渇対策に有効。',
+      },
+      {
+        itemId: 'PH_BUFFER',
+        title: '🧪 pH緩衝液（[2]キーで使用）',
+        desc: '酸性・塩基性に傾いた周辺環境を一瞬で正常値（pH 7.4）へ中和し、スリップダメージと変性を防ぐ。',
+      },
+      {
+        itemId: 'MOLECULAR_CHAPERONE',
+        title: '🔧 分子シャペロン（[3]キーで使用）',
+        desc: '敵の攻撃や熱でちぎれた「水素結合（H結合）」を修復し、変性デバフを解除して立体構造を安定化させる。',
+      },
+      {
+        itemId: 'PROTEASE_INHIBITOR',
+        title: '⚔️ プロテアーゼ阻害薬（[4]キーで使用）',
+        desc: '一定時間、周囲の敵や分解酵素による切断ダメージを大幅に軽減し、攻撃・阻害耐性を高める。',
+      },
+    ];
+
+    const hotTooltip = document.getElementById('hotbar-tooltip');
+    const gameShell = document.getElementById('game-shell');
+
+    const showHotbarTooltip = (btn, idx) => {
+      if (sm.getCurrentStateName() !== AA.STATES.FIELD || ctx.hudHidden) return;
+      const info = HOTBAR_INFO[idx];
+      if (!info || !hotTooltip) return;
+      const count = ctx.player.items[info.itemId] || 0;
+      const unownedNote = count <= 0 ? '<div class="tt-unowned">※未所持（敵ドロップやメニューから入手）</div>' : '';
+      hotTooltip.innerHTML = `
+        <div class="tt-header">
+          <span class="tt-title">${info.title}</span>
+          <span class="quest-badge ${count > 0 ? 'done' : 'locked'}">所持 ${count}</span>
+        </div>
+        <div class="tt-desc">${info.desc}</div>
+        ${unownedNote}
+      `;
+      hotTooltip.classList.remove('hidden');
+
+      // スロットのすぐ上に配置し、右端・左端で見切れないよう自動補正
+      const shellRect = gameShell.getBoundingClientRect();
+      const slotRect = btn.getBoundingClientRect();
+      const ttW = hotTooltip.offsetWidth || 276;
+      const ttH = hotTooltip.offsetHeight || 86;
+      const slotCenterX = slotRect.left - shellRect.left + slotRect.width / 2;
+      const left = Math.max(8, Math.min(shellRect.width - ttW - 8, slotCenterX - ttW / 2));
+      const top = Math.max(8, slotRect.top - shellRect.top - ttH - 8);
+      hotTooltip.style.left = `${Math.round(left)}px`;
+      hotTooltip.style.top = `${Math.round(top)}px`;
+    };
+
+    const hideHotbarTooltip = () => {
+      if (hotTooltip) hotTooltip.classList.add('hidden');
+    };
+
     document.querySelectorAll('.hotbar-slot').forEach((btn) => {
+      const idx = Number(btn.dataset.slot);
       btn.onclick = () => {
         if (sm.getCurrentStateName() === AA.STATES.FIELD) {
-          ctx.useHotbarSlot(Number(btn.dataset.slot));
+          ctx.useHotbarSlot(idx);
+          showHotbarTooltip(btn, idx);
         }
       };
+      btn.addEventListener('mouseenter', () => showHotbarTooltip(btn, idx));
+      btn.addEventListener('mouseleave', hideHotbarTooltip);
+      btn.addEventListener('focus', () => showHotbarTooltip(btn, idx));
+      btn.addEventListener('blur', hideHotbarTooltip);
     });
 
     // ボタンイベント結線
@@ -658,7 +923,8 @@
     document.getElementById('btn-open-menu').onclick = () => {
       if (sm.getCurrentStateName() === AA.STATES.FIELD) {
         ctx.audio.playConfirm();
-        sm.transition(AA.STATES.MENU, { tab: 'status' });
+        const pendingEvo = AA.DATA.getPendingEvolution(ctx.player);
+        sm.transition(AA.STATES.MENU, { tab: pendingEvo ? pendingEvo.tab : 'status' });
       }
     };
 
@@ -670,6 +936,22 @@
     };
 
     document.getElementById('btn-save-game').onclick = () => ctx.saveGame(false);
+
+    // 誤操作防止：セーブデータ初期化は1.0秒長押しで実行
+    const resetTitleBtn = document.getElementById('btn-reset-save-title');
+    if (resetTitleBtn && AA.UIFX) {
+      AA.UIFX.bindHoldButton(resetTitleBtn, {
+        durationMs: 1000,
+        onComplete: () => ctx.resetSaveData(),
+      });
+    }
+    const resetMenuBtn = document.getElementById('btn-reset-save-menu');
+    if (resetMenuBtn && AA.UIFX) {
+      AA.UIFX.bindHoldButton(resetMenuBtn, {
+        durationMs: 1000,
+        onComplete: () => ctx.resetSaveData(),
+      });
+    }
 
     document.getElementById('btn-return-title').onclick = () => {
       ctx.audio.playCancel();

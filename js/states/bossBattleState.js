@@ -17,6 +17,14 @@
 
   const BossBattleState = {
     enter(ctx, payload) {
+      // ボス戦突入時にフィールド専用UI（ミニマップ・全体マップ・ホットバー・ツールチップ）を確実に非表示化
+      ctx.worldMapOpen = false;
+      const hideIds = ['world-map-overlay', 'minimap-box', 'hotbar', 'hotbar-tooltip', 'action-chat-log'];
+      for (const id of hideIds) {
+        const el = document.getElementById(id);
+        if (el) el.classList.add('hidden');
+      }
+
       const bossData = AA.DATA.BOSSES[payload.bossId];
       this.time = 0;
       this.boss = {
@@ -25,6 +33,7 @@
         maxDomain: bossData.maxDomain || 120,
         domainHp: bossData.maxDomain || 120,
         breakTurns: 0,
+        breakJustTriggered: false,
         hitFlash: 0,
         telegraphing: false,
         stunnedTurns: 0,
@@ -40,7 +49,13 @@
       this.logs = [];
 
       const stats = AA.DATA.computePlayerStats(ctx.player);
-      const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, bossData.maxHp);
+      const rawScaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, bossData.maxHp, bossData.recommendedUnitRank);
+      const scaleMod = bossData.noUnitWall
+        ? { ...rawScaleMod, isWalled: false, dmgOutMult: 1.0, dmgInMult: 1.0 }
+        : rawScaleMod;
+      this.unitWallAdvice = scaleMod.isWalled
+        ? AA.DATA.getUnitWallAdvice(ctx.player, bossData.maxHp, bossData.recommendedUnitRank)
+        : '';
       const lvGapMod = AA.DATA.getBossLevelGapModifiers(ctx.player.level || 1, bossData.recommendedLv || 1);
 
       // バトル中の一時バフ・デバフ（変性状態）
@@ -61,9 +76,10 @@
       this.addLog(`🛡 外殻制御ドメイン展開中（被ダメ50%カット）｜弱点：${bossData.weaknessLabel || '競合阻害'}`, 'info');
       if (scaleMod.isWalled) {
         this.addLog(
-          `🧱 警告【単位の壁】現在 ${scaleMod.playerUnit} 帯 vs ボス ${scaleMod.enemyUnit} 帯！与ダメ1/100・被ダメ10倍！`,
+          `🧱 警告【単位の壁】現在 ${scaleMod.playerUnit} 帯 vs ボス ${scaleMod.enemyUnit} 帯！与ダメ95%カット(1/20)・被ダメ5倍！`,
           'warn'
         );
+        this.addLog(this.unitWallAdvice, 'warn');
       }
       if (lvGapMod.penalized) {
         this.addLog(
@@ -104,22 +120,35 @@
       return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     },
 
-    updateTelegraphBanner() {
+    updateTelegraphBanner(ctx) {
       const banner = document.getElementById('battle-telegraph');
       if (!banner) return;
+      const st = ctx ? AA.DATA.computePlayerStats(ctx.player) : null;
       if (this.boss.telegraphing) {
         banner.textContent = `⚠ 予兆：${this.boss.antiTelegraph}`;
         banner.classList.remove('hidden');
+      } else if (this.unitWallAdvice) {
+        banner.textContent = this.unitWallAdvice;
+        banner.classList.remove('hidden');
       } else if (this.buffs.denaturedTurns > 0 || this.buffs.skillSealedTurns > 0) {
         banner.textContent = `⚡ 変性デバフ発生中！（アンチアビリティ → 再フォールディングで修復可能）`;
+        banner.classList.remove('hidden');
+      } else if (st && st.hBondCritical) {
+        banner.textContent = `💥 水素結合40%未満(${st.currentHBonds}/${st.maxHBonds})：攻防-50%＆レシピ効果半減！（分子シャペロン／再フォールディングで修復）`;
+        banner.classList.remove('hidden');
+      } else if (st && st.hBondUnstable) {
+        banner.textContent = `⚠ 水素結合70%未満(${st.currentHBonds}/${st.maxHBonds})：攻防-20%低下中！（修復推奨）`;
+        banner.classList.remove('hidden');
+      } else if (st && st.phStatus.slipDamageRatio > 0) {
+        banner.textContent = `☣ 環境pH崩壊(pH ${st.phStatus.ph.toFixed(1)})：毎ターン5%変性スリップ＆ATP消費1.5倍！（pH緩衝液で中和）`;
         banner.classList.remove('hidden');
       } else {
         banner.classList.add('hidden');
       }
     },
 
-    renderCommandUI(ctx) {
-      this.updateTelegraphBanner();
+    renderCommandUI(ctx, showFocusRing = false) {
+      this.updateTelegraphBanner(ctx);
       const cmdGrid = document.getElementById('battle-commands');
       const subList = document.getElementById('battle-subcommands');
       const disabled = this.phase !== 'PLAYER_INPUT';
@@ -141,6 +170,7 @@
             desc: this.buffs.skillSealedTurns > 0 ? '※ 変性により封印中！' : '分子間力・化学反応',
             cls: '',
             blocked: this.buffs.skillSealedTurns > 0,
+            lockReason: this.buffs.skillSealedTurns > 0 ? '変性デバフによりスキル封印中（再フォールディングで解除）' : '',
           },
           {
             id: 'ANTI',
@@ -160,7 +190,7 @@
           .map(
             (c, idx) => `
           <button class="cmd-btn ${c.cls} ${idx === this.selectedIndex ? 'selected' : ''}"
-                  data-idx="${idx}" ${disabled || c.blocked ? 'disabled' : ''}>
+                  data-idx="${idx}" ${c.lockReason ? `data-lock-reason="${c.lockReason}"` : ''} ${disabled || c.blocked ? 'disabled' : ''}>
             <span class="cmd-name">${c.name}</span>
             <span class="cmd-desc">${c.desc}</span>
           </button>`
@@ -175,6 +205,12 @@
             this.executeMainChoice(ctx, mainCmds[idx].id);
           };
         });
+
+        if (AA.UIFX) {
+          const sel = cmdGrid.querySelector('.cmd-btn.selected');
+          if (showFocusRing && sel && !disabled) AA.UIFX.focusRingTo(sel);
+          else if (disabled) AA.UIFX.hideFocusRing();
+        }
       } else {
         cmdGrid.classList.add('hidden');
         subList.classList.remove('hidden');
@@ -186,7 +222,7 @@
           .map(
             (opt, idx) => `
           <button class="sub-cmd-btn ${idx === this.subIndex ? 'selected' : ''}"
-                  data-sub="${idx}" ${disabled || opt.disabled ? 'disabled' : ''}>
+                  data-sub="${idx}" ${opt.lockReason ? `data-lock-reason="${opt.lockReason}"` : ''} ${disabled || opt.disabled ? 'disabled' : ''}>
             <span><strong>${opt.label}</strong> <small style="color:#94c7c1">${opt.desc}</small></span>
             <span class="sub-cost">${opt.cost || ''}</span>
           </button>`
@@ -194,14 +230,30 @@
           .join('');
 
         subList.querySelectorAll('.sub-cmd-btn').forEach((btn) => {
-          btn.onclick = () => {
-            if (this.phase !== 'PLAYER_INPUT') return;
-            const idx = Number(btn.dataset.sub);
-            const opt = options[idx];
-            if (!opt || opt.disabled) return;
-            opt.run();
-          };
+          const idx = Number(btn.dataset.sub);
+          const opt = options[idx];
+          if (!opt) return;
+          if (opt.holdToConfirm && AA.UIFX) {
+            AA.UIFX.bindHoldButton(btn, {
+              durationMs: 1000,
+              onComplete: () => {
+                if (this.phase === 'PLAYER_INPUT' && !opt.disabled) opt.run();
+              },
+            });
+          } else {
+            btn.onclick = () => {
+              if (this.phase !== 'PLAYER_INPUT') return;
+              if (opt.disabled) return;
+              opt.run();
+            };
+          }
         });
+
+        if (AA.UIFX) {
+          const sel = subList.querySelector('.sub-cmd-btn.selected');
+          if (showFocusRing && sel && !disabled) AA.UIFX.focusRingTo(sel);
+          else if (disabled) AA.UIFX.hideFocusRing();
+        }
       }
     },
 
@@ -229,26 +281,32 @@
               desc: sk.desc,
               cost: phMult > 1 ? `ATP ${effCost}(pH↑)` : `ATP ${effCost}`,
               disabled: !enough,
+              lockReason: !enough ? `ATP不足（必要 ${effCost} / 現在 ${Math.floor(p.atp)}）` : '',
               run: () => this.performPlayerAction(ctx, { type: 'SKILL', skill: { ...sk, effAtpCost: effCost } }),
             });
           }
         }
       } else if (this.subMenu === 'ANTI') {
+        const phMult = AA.DATA.evaluatePhStatus(p.envPh).atpCostMult;
+        const ciCost = Math.round(10 * phMult);
+        const refoldCost = Math.round(8 * phMult);
         options.push({
           label: '競合阻害（カウンター）',
           desc: this.boss.telegraphing
             ? '★ 予兆を打ち消し1ターン行動不能＋反撃！'
-            : 'ボスの強化を牽制＆小ダメージ（予兆時に絶大）',
-          cost: 'ATP 10',
-          disabled: p.atp < 10,
-          run: () => this.performPlayerAction(ctx, { type: 'COMPETITIVE_INHIBITION' }),
+            : 'ボスの強化を牽制＆制御ドメイン削り（予兆時に絶大）',
+          cost: phMult > 1 ? `ATP ${ciCost}(pH↑)` : `ATP ${ciCost}`,
+          disabled: p.atp < ciCost,
+          lockReason: p.atp < ciCost ? `ATP不足（必要 ${ciCost} / 現在 ${Math.floor(p.atp)}）` : '',
+          run: () => this.performPlayerAction(ctx, { type: 'COMPETITIVE_INHIBITION', effAtpCost: ciCost }),
         });
         options.push({
           label: '再フォールディング（構造修復）',
-          desc: '変性・スキル封印を完全修復＋HP40%回復',
-          cost: 'ATP 8',
-          disabled: p.atp < 8,
-          run: () => this.performPlayerAction(ctx, { type: 'REFOLD' }),
+          desc: '変性・スキル封印を完全修復＋H結合4本修復＋HP40%回復',
+          cost: phMult > 1 ? `ATP ${refoldCost}(pH↑)` : `ATP ${refoldCost}`,
+          disabled: p.atp < refoldCost,
+          lockReason: p.atp < refoldCost ? `ATP不足（必要 ${refoldCost} / 現在 ${Math.floor(p.atp)}）` : '',
+          run: () => this.performPlayerAction(ctx, { type: 'REFOLD', effAtpCost: refoldCost }),
         });
       } else if (this.subMenu === 'ITEM') {
         for (const item of Object.values(AA.DATA.ITEMS)) {
@@ -258,14 +316,16 @@
             desc: item.desc,
             cost: `残 ${count}`,
             disabled: count <= 0,
+            lockReason: count <= 0 ? `${item.name} の所持数が 0 です` : '',
             run: () => this.performPlayerAction(ctx, { type: 'ITEM', item }),
           });
         }
         options.push({
-          label: '一時撤退（安全地帯へ戻る）',
-          desc: '合成や装備を整えてから再挑戦する',
-          cost: '逃走',
+          label: '一時撤退（1秒長押しで安全地帯へ）',
+          desc: '誤操作防止：長押しゲージ満了で撤退',
+          cost: '1秒長押し',
           disabled: false,
+          holdToConfirm: true,
           run: () => this.fleeBattle(ctx),
         });
       }
@@ -316,44 +376,53 @@
       const hasFAD = (p.equippedCoenzymes || []).includes('FAD');
       const hasNAD = (p.equippedCoenzymes || []).includes('NAD_PLUS');
       const hasZinc = (p.equippedCoenzymes || []).includes('ZINC_ION');
-      const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, this.boss.maxHp);
+      const rawScaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, this.boss.maxHp, this.boss.recommendedUnitRank);
+      const scaleMod = this.boss.noUnitWall
+        ? { ...rawScaleMod, isWalled: false, dmgOutMult: 1.0, dmgInMult: 1.0 }
+        : rawScaleMod;
       const lvGapMod = AA.DATA.getBossLevelGapModifiers(p.level || 1, this.boss.recommendedLv || 1);
-      const domainDamageMult = this.boss.breakTurns > 0 ? 2.5 : this.boss.domainHp > 0 ? 0.5 : 1.0;
+      const domainDamageMult = this.boss.breakTurns > 0 ? 2.0 : this.boss.domainHp > 0 ? 0.5 : 1.0;
 
-      const critChance = Math.min(0.85, stats.critBonus + (hasFAD ? 0.28 : 0));
+      const critChance = Math.min(0.75, stats.critBonus + (hasFAD ? 0.22 : 0));
       const isCrit = Math.random() < critChance;
-      const critMult = isCrit ? 1.45 : 1.0;
+      const critMult = isCrit ? 1.28 : 1.0;
 
       const calcDamage = (power = 1.0, pierce = false, forceCrit = false) => {
-        const cMult = forceCrit ? 1.55 : critMult;
-        const raw = stats.atk * power * atkMult * cMult * (0.94 + Math.random() * 0.14);
-        const mitigation = pierce ? 0 : this.boss.def * 0.45;
+        const cMult = forceCrit ? 1.3 : critMult;
+        const raw = stats.atk * power * atkMult * cMult * (0.94 + Math.random() * 0.12);
+        const mitigation = pierce ? 0 : this.boss.def * 0.4;
         const baseDmg = Math.max(Math.round(stats.atk * 0.25), Math.round(raw - mitigation));
         return Math.max(1, Math.round(baseDmg * scaleMod.dmgOutMult * lvGapMod.dmgOutMult * domainDamageMult));
       };
 
-      const applyDomainHit = (baseDomainDmg, trait = null) => {
+      // 制御ドメイン破壊計算：弱点スキル・競合阻害・制限酵素で 2〜3ターン で確実にブレイク
+      const applyDomainHit = (baseRatio, trait = null) => {
         if (this.boss.domainHp <= 0) return;
         const weakBonus =
           trait === 'restriction' || trait === 'anti' || (trait && trait === this.boss.weakness)
-            ? 1.9
+            ? 1.55
             : 1.0;
-        const dHit = Math.round(baseDomainDmg * weakBonus);
+        const relPower = Math.max(0.75, Math.min(1.15, (stats.atk * 10.5) / Math.max(1, this.boss.maxHp)));
+        const dHit = Math.max(
+          1,
+          Math.round(this.boss.maxDomain * baseRatio * weakBonus * relPower * scaleMod.dmgOutMult * lvGapMod.dmgOutMult)
+        );
         this.boss.domainHp = Math.max(0, this.boss.domainHp - dHit);
         if (this.boss.domainHp === 0) {
           this.boss.breakTurns = 2;
+          this.boss.breakJustTriggered = true;
           this.boss.stunnedTurns = Math.max(this.boss.stunnedTurns, 2);
           this.boss.telegraphing = false;
           ctx.audio.playLevelUp();
           this.shakeTimer = 0.42;
-          this.spawnEffect(640, 155, '#fde047', '💥 DOMAIN BREAK! 2.5x!');
-          this.addLog('💥 ドメインブレイク！ボスの外殻が弾け飛び、活性中心が露出した！（2ターン行動不能＆被ダメ2.5倍！）', 'good');
+          this.spawnEffect(640, 155, '#fde047', '💥 DOMAIN BREAK! 2.0x!');
+          this.addLog('💥 ドメインブレイク！ボスの外殻が弾け飛び、活性中心が露出した！（2ターン行動不能＆与ダメ2.0倍！）', 'good');
         }
       };
 
       if (action.type === 'ATTACK') {
-        const chainScale = 1 + Math.min(p.chain.length, 14) * 0.06;
-        applyDomainHit(18, null);
+        const chainScale = 1 + Math.min(p.chain.length, 16) * 0.008;
+        applyDomainHit(0.16, null);
         const dmg = calcDamage(chainScale, false);
         this.dealBossDamage(ctx, dmg, isCrit ? '★会心！' : '');
         this.addLog(
@@ -363,7 +432,7 @@
       } else if (action.type === 'SKILL') {
         const sk = action.skill;
         p.atp = Math.max(0, p.atp - (sk.effAtpCost || sk.atpCost));
-        const skillBoost = hasNAD ? 1.35 : 1.0;
+        const skillBoost = hasNAD ? 1.12 : 1.0;
 
         if (sk.type === 'buff_def') {
           this.buffs.defShieldTurns = 3;
@@ -391,14 +460,14 @@
           this.spawnEffect(240, 320, '#6ee7b7', 'INSULIN REGEN!');
           this.addLog(`「${sk.name}」発動！HP+${formatMol(heal)}＆3ターン毎ターンHP20%持続再生！`, 'good');
         } else if (sk.type === 'light_burst') {
-          applyDomainHit(42, sk.trait);
-          const dmg = calcDamage(sk.power * skillBoost, true, true);
+          applyDomainHit(0.28, sk.trait);
+          const dmg = calcDamage(1.45 * skillBoost, true, true);
           ctx.audio.playRefold();
           this.dealBossDamage(ctx, dmg, '✨光必中!');
           this.addLog(`✨ ルシフェラーゼ「${sk.name}」！生物発光の必中会心で ${formatMol(dmg)} の大ダメージ！`, 'good');
         } else if (sk.type === 'cleave_dispel') {
-          applyDomainHit(52, 'restriction');
-          const dmg = calcDamage(sk.power * skillBoost, true);
+          applyDomainHit(0.38, 'restriction');
+          const dmg = calcDamage(1.85 * skillBoost, true);
           let extraMsg = '';
           if (this.boss.telegraphing) {
             this.boss.telegraphing = false;
@@ -409,35 +478,36 @@
           this.dealBossDamage(ctx, dmg, 'GAATTC切断!');
           this.addLog(`✂ EcoRI「${sk.name}」！防御を完全切断し ${formatMol(dmg)} の超ダメージ！${extraMsg}`, 'good');
         } else if (sk.type === 'debuff_multi') {
-          applyDomainHit(44, 'restriction');
+          applyDomainHit(0.32, 'restriction');
           let total = 0;
           for (let h = 0; h < sk.hits; h++) {
-            total += calcDamage(sk.powerPerHit * skillBoost, true);
+            total += calcDamage(0.8 * skillBoost, true);
           }
           this.boss.atkDebuffTurns = 2;
           this.dealBossDamage(ctx, total, '粘着末端2連!');
           this.addLog(`✂ 「${sk.name}」発動！2連貫通で ${formatMol(total)} ダメージ＆2ターン敵攻撃力30%ダウン！`, 'good');
         } else if (sk.type === 'multi') {
-          applyDomainHit(34, sk.trait);
+          applyDomainHit(0.26, sk.trait);
           let total = 0;
           for (let h = 0; h < sk.hits; h++) {
-            total += calcDamage(sk.powerPerHit * skillBoost, false);
+            total += calcDamage(0.55 * skillBoost, false);
           }
           this.dealBossDamage(ctx, total, `${sk.hits}HIT!`);
           this.addLog(`「${sk.name}」発動！${sk.hits}連撃で合計 ${formatMol(total)} の大ダメージ！`, 'good');
         } else {
-          applyDomainHit(32, sk.trait);
-          const dmg = calcDamage(sk.power * skillBoost, Boolean(sk.pierce));
+          applyDomainHit(0.26, sk.trait);
+          const skillPower = sk.id === 'SERINE_NUCLEOPHILE' ? 1.55 : 1.4;
+          const dmg = calcDamage(skillPower * skillBoost, Boolean(sk.pierce));
           this.dealBossDamage(ctx, dmg, sk.pierce ? '防御貫通!' : '');
           this.addLog(`「${sk.name}」発動！化学反応で ${formatMol(dmg)} のダメージ！`, 'good');
         }
       } else if (action.type === 'COMPETITIVE_INHIBITION') {
-        p.atp = Math.max(0, p.atp - 10);
-        applyDomainHit(48, 'anti');
+        p.atp = Math.max(0, p.atp - (action.effAtpCost || 10));
+        applyDomainHit(0.26, 'anti');
         if (this.boss.telegraphing) {
           this.boss.telegraphing = false;
           this.boss.stunnedTurns = Math.max(this.boss.stunnedTurns, 1);
-          const counterPower = hasZinc ? 2.1 : 1.55;
+          const counterPower = hasZinc ? 1.75 : 1.5;
           const dmg = calcDamage(counterPower, true);
           ctx.audio.playRefold();
           this.dealBossDamage(ctx, dmg, '競合阻害成功!');
@@ -446,18 +516,18 @@
             'good'
           );
         } else {
-          const dmg = calcDamage(0.95, true);
+          const dmg = calcDamage(0.85, true);
           ctx.audio.playAttack();
           this.dealBossDamage(ctx, dmg, 'ドメイン阻害');
           this.addLog(`競合阻害でボスの制御ドメインを大きく削り、${formatMol(dmg)} のダメージ！`, 'info');
         }
       } else if (action.type === 'REFOLD') {
-        p.atp = Math.max(0, p.atp - 8);
+        p.atp = Math.max(0, p.atp - (action.effAtpCost || 8));
         this.buffs.denaturedTurns = 0;
         this.buffs.skillSealedTurns = 0;
         const maxH = AA.DATA.computeMaxHBonds(p);
-        p.hBonds = Math.min(maxH, (Number.isFinite(p.hBonds) ? p.hBonds : maxH) + 3);
-        const healRatio = hasZinc ? 0.55 : 0.4;
+        p.hBonds = Math.min(maxH, (Number.isFinite(p.hBonds) ? p.hBonds : maxH) + 4);
+        const healRatio = hasZinc ? 0.5 : 0.4;
         const heal = Math.round(stats.maxHp * healRatio);
         p.hp = Math.min(stats.maxHp, p.hp + heal);
         ctx.audio.playRefold();
@@ -472,13 +542,15 @@
           this.spawnEffect(240, 320, '#38bdf8', 'ATP FULL!');
           this.addLog('ATPカプセルを使用！MP(ATP)が全回復した！', 'good');
         } else if (it.id === 'MOLECULAR_CHAPERONE') {
+          const maxH = AA.DATA.computeMaxHBonds(p);
+          p.hBonds = Math.min(maxH, (Number.isFinite(p.hBonds) ? p.hBonds : maxH) + 4);
           const heal = Math.round(stats.maxHp * 0.45);
           p.hp = Math.min(stats.maxHp, p.hp + heal);
           this.buffs.denaturedTurns = 0;
           this.buffs.skillSealedTurns = 0;
           this.buffs.defShieldTurns = Math.max(this.buffs.defShieldTurns, 2);
           this.spawnEffect(240, 320, '#fde047', 'CHAPERONE!');
-          this.addLog(`分子シャペロンを使用！変性を修復・HP+${formatMol(heal)}・2ターン防御バリア展開！`, 'good');
+          this.addLog(`分子シャペロンを使用！水素結合を4本修復(${p.hBonds}/${maxH})・変性解除・HP+${formatMol(heal)}・2ターン防御バリア展開！`, 'good');
         } else if (it.id === 'PH_BUFFER') {
           const heal = Math.round(stats.maxHp * 0.55);
           p.hp = Math.min(stats.maxHp, p.hp + heal);
@@ -535,7 +607,10 @@
 
       const p = ctx.player;
       const stats = AA.DATA.computePlayerStats(p);
-      const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, this.boss.maxHp);
+      const rawScaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, this.boss.maxHp, this.boss.recommendedUnitRank);
+      const scaleMod = this.boss.noUnitWall
+        ? { ...rawScaleMod, isWalled: false, dmgOutMult: 1.0, dmgInMult: 1.0 }
+        : rawScaleMod;
       const lvGapMod = AA.DATA.getBossLevelGapModifiers(p.level || 1, this.boss.recommendedLv || 1);
       const bossAtkDebuff = this.boss.atkDebuffTurns > 0 ? 0.7 : 1.0;
       const incomingMult = scaleMod.dmgInMult * lvGapMod.dmgInMult;
@@ -546,18 +621,21 @@
         this.addLog(`${this.boss.name} は構造が破壊され、動けない！`, 'info');
       } else if (this.boss.telegraphing) {
         this.boss.telegraphing = false;
-        let dmg = this.boss.atk * bossAtkDebuff * this.boss.antiMult;
-        const shieldMult = this.buffs.defShieldTurns > 0 ? 0.52 : 1.0;
-        const heatResMult = this.boss.isHeatBoss && stats.heatImmune ? 0.45 : 1.0;
-        const gfpDmgMult = stats.statusReduce50 ? 0.65 : 1.0;
-        const resistMult = 1 - stats.denatureResist * 0.55;
-        dmg = Math.max(Math.round(stats.maxHp * 0.08), Math.round((dmg - stats.def * 0.4) * shieldMult * resistMult * heatResMult * gfpDmgMult));
+        const rawUlt = this.boss.atk * bossAtkDebuff * this.boss.antiMult;
+        const shieldMult = this.buffs.defShieldTurns > 0 ? 0.55 : 1.0;
+        const heatResMult = this.boss.isHeatBoss && stats.heatImmune ? 0.65 : 1.0;
+        const gfpDmgMult = stats.statusReduce50 ? 0.8 : 1.0;
+        const resistMult = 1 - Math.min(0.15, stats.denatureResist * 0.18);
+        let dmg = Math.max(
+          Math.round(stats.maxHp * 0.1),
+          Math.round((rawUlt - stats.def * 0.35) * shieldMult * resistMult * heatResMult * gfpDmgMult)
+        );
         dmg = Math.round(dmg * incomingMult);
 
         p.hp = Math.max(0, p.hp - dmg);
         this.shakeTimer = 0.35;
         ctx.audio.playDenature();
-        this.spawnEffect(240, 310, '#fb7185', scaleMod.isWalled ? `格差×10! -${formatMol(dmg)}` : `変性! -${formatMol(dmg)}`);
+        this.spawnEffect(240, 310, '#fb7185', scaleMod.isWalled ? `格差×5! -${formatMol(dmg)}` : `変性! -${formatMol(dmg)}`);
 
         const heatProtected = this.boss.isHeatBoss && stats.heatImmune;
         const gfpResisted = stats.statusReduce50 && Math.random() < 0.5;
@@ -578,6 +656,11 @@
           this.buffs.denaturedTurns = 2;
           if (this.buffs.defShieldTurns <= 0) this.buffs.skillSealedTurns = 1;
           this.addLog(`🔥 ${this.boss.name} の『${this.boss.antiName}』！${formatMol(dmg)} のダメージ＆立体構造が変性した！`, 'warn');
+        } else if (this.boss.antiEffect === 'acid_cut') {
+          this.buffs.denaturedTurns = 2;
+          this.buffs.skillSealedTurns = 1;
+          p.envPh = Math.max(5.8, Math.round(((p.envPh || 7.4) - 0.6) * 10) / 10);
+          this.addLog(`☢ ${this.boss.name} の『${this.boss.antiName}』！${formatMol(dmg)} の大ダメージ＆環境pHが ${p.envPh.toFixed(1)} へ急落！`, 'warn');
         } else {
           this.buffs.denaturedTurns = 2;
           this.buffs.skillSealedTurns = 2;
@@ -586,12 +669,14 @@
       } else {
         const shieldMult = this.buffs.defShieldTurns > 0 ? 0.55 : 1.0;
         const denaturePenalty = this.buffs.denaturedTurns > 0 ? 1.25 : 1.0;
-        const raw = this.boss.atk * bossAtkDebuff * (0.9 + Math.random() * 0.2) * shieldMult * denaturePenalty;
-        const dmg = Math.round(Math.max(Math.round(stats.maxHp * 0.04), Math.round(raw - stats.def * 0.55)) * incomingMult);
+        const raw = this.boss.atk * bossAtkDebuff * (0.94 + Math.random() * 0.12);
+        const dmg = Math.round(
+          Math.max(Math.round(stats.maxHp * 0.05), Math.round((raw - stats.def * 0.45) * shieldMult * denaturePenalty)) * incomingMult
+        );
         p.hp = Math.max(0, p.hp - dmg);
         this.shakeTimer = 0.2;
         ctx.audio.playDamage();
-        this.spawnEffect(240, 310, '#fda4af', scaleMod.isWalled ? `格差×10! -${formatMol(dmg)}` : `-${formatMol(dmg)}`);
+        this.spawnEffect(240, 310, '#fda4af', scaleMod.isWalled ? `格差×5! -${formatMol(dmg)}` : `-${formatMol(dmg)}`);
         this.addLog(`${this.boss.name} の攻撃！ ${formatMol(dmg)} のダメージを受けた！`, 'warn');
 
         if (this.turn % 3 === 2) {
@@ -599,6 +684,16 @@
           ctx.audio.playBossAlert();
           this.addLog(`⚠ 予兆：${this.boss.antiTelegraph}`, 'warn');
         }
+      }
+
+      // 環境pH崩壊ペナルティ（正常値 7.2〜7.6 外で毎ターン最大HPの5%変性スリップダメージ）
+      const postPhStatus = AA.DATA.evaluatePhStatus(p.envPh);
+      if (p.hp > 0 && postPhStatus.slipDamageRatio > 0) {
+        const gfpMult = stats.statusReduce50 ? 0.5 : 1.0;
+        const phSlip = Math.max(1, Math.round(stats.maxHp * postPhStatus.slipDamageRatio * gfpMult));
+        p.hp = Math.max(0, p.hp - phSlip);
+        this.spawnEffect(240, 280, postPhStatus.color, `pH変性 -${formatMol(phSlip)}`);
+        this.addLog(`☣ 環境pH崩壊(${postPhStatus.ph.toFixed(1)})による変性スリップダメージ ${formatMol(phSlip)}！（pH緩衝液で中和可能）`, 'warn');
       }
 
       // 敗北チェック
@@ -642,8 +737,10 @@
       if (this.buffs.skillSealedTurns > 0) this.buffs.skillSealedTurns--;
       if (this.boss.atkDebuffTurns > 0) this.boss.atkDebuffTurns--;
 
-      // 部位破壊ブレイクの経過（終了したら外殻ドメイン70%で再構築）
-      if (this.boss.breakTurns > 0) {
+      // 部位破壊ブレイクの経過（ブレイク発生ターンは消費せず、次の2ターンまるごと活性中心露出を維持）
+      if (this.boss.breakJustTriggered) {
+        this.boss.breakJustTriggered = false;
+      } else if (this.boss.breakTurns > 0) {
         this.boss.breakTurns--;
         if (this.boss.breakTurns === 0) {
           this.boss.domainHp = Math.round(this.boss.maxDomain * 0.7);
@@ -825,8 +922,8 @@
       g.textAlign = 'left';
       g.fillText(
         this.boss.breakTurns > 0
-          ? `💥 活性中心露出！(与ダメ2.5倍 / 残${this.boss.breakTurns}T)`
-          : `🛡 制御ドメイン (${this.boss.domainHp}/${this.boss.maxDomain}) 被ダメ50%減`,
+          ? `💥 活性中心露出！(与ダメ2.0倍 / 残${this.boss.breakTurns}T)`
+          : `🛡 制御ドメイン (${this.boss.domainHp.toLocaleString()}/${this.boss.maxDomain.toLocaleString()}) 被ダメ50%減`,
         barX + 12,
         barY + 52
       );
@@ -891,16 +988,16 @@
       if (!this.subMenu) {
         if (e.code === 'ArrowRight' || e.code === 'KeyD') {
           this.selectedIndex = (this.selectedIndex + 1) % 4;
-          this.renderCommandUI(ctx);
+          this.renderCommandUI(ctx, true);
         } else if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
           this.selectedIndex = (this.selectedIndex + 3) % 4;
-          this.renderCommandUI(ctx);
+          this.renderCommandUI(ctx, true);
         } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
           this.selectedIndex = (this.selectedIndex + 2) % 4;
-          this.renderCommandUI(ctx);
+          this.renderCommandUI(ctx, true);
         } else if (e.code === 'ArrowUp' || e.code === 'KeyW') {
           this.selectedIndex = (this.selectedIndex + 2) % 4;
-          this.renderCommandUI(ctx);
+          this.renderCommandUI(ctx, true);
         } else if (e.code === 'Enter' || e.code === 'KeyZ' || e.code === 'Space') {
           e.preventDefault();
           const ids = ['ATTACK', 'SKILL', 'ANTI', 'ITEM'];
@@ -914,25 +1011,42 @@
         const opts = this.getSubOptions(ctx);
         if (e.code === 'ArrowDown' || e.code === 'KeyS') {
           this.subIndex = (this.subIndex + 1) % opts.length;
-          this.renderCommandUI(ctx);
+          this.renderCommandUI(ctx, true);
         } else if (e.code === 'ArrowUp' || e.code === 'KeyW') {
           this.subIndex = (this.subIndex + opts.length - 1) % opts.length;
-          this.renderCommandUI(ctx);
+          this.renderCommandUI(ctx, true);
         } else if (e.code === 'Escape' || e.code === 'KeyX') {
           e.preventDefault();
           ctx.audio.playCancel();
           this.subMenu = null;
-          this.renderCommandUI(ctx);
+          this.renderCommandUI(ctx, true);
         } else if (e.code === 'Enter' || e.code === 'KeyZ' || e.code === 'Space') {
           e.preventDefault();
           const chosen = opts[this.subIndex];
+          if (chosen && chosen.holdToConfirm) {
+            if (!e.repeat) {
+              const holdEl = document.querySelector('#battle-subcommands .sub-cmd-btn.selected');
+              if (holdEl) {
+                holdEl.focus();
+                holdEl.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+              }
+            }
+            return;
+          }
           if (chosen && !chosen.disabled) chosen.run();
           else ctx.audio.playCancel();
         }
       }
     },
 
-    handleKeyUp() {},
+    handleKeyUp(ctx, e) {
+      if (this.subMenu && (e.code === 'Enter' || e.code === 'KeyZ' || e.code === 'Space')) {
+        const holdEl = document.querySelector('#battle-subcommands .sub-cmd-btn.selected.hold-btn');
+        if (holdEl) {
+          holdEl.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+        }
+      }
+    },
   };
 
   AA.BossBattleState = BossBattleState;

@@ -29,9 +29,14 @@
         equippedCoenzymes: ['HEME_IRON', 'NAD_PLUS'],
       };
 
+      const hasSave = ctx.hasSaveData();
       const continueBtn = document.getElementById('btn-continue-game');
       if (continueBtn) {
-        continueBtn.classList.toggle('hidden', !ctx.hasSaveData());
+        continueBtn.classList.toggle('hidden', !hasSave);
+      }
+      const resetBtn = document.getElementById('btn-reset-save-title');
+      if (resetBtn) {
+        resetBtn.classList.toggle('hidden', !hasSave);
       }
       const howto = document.getElementById('title-howto-panel');
       if (howto) howto.classList.add('hidden');

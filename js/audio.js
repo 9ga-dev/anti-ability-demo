@@ -124,6 +124,11 @@
     playEnemySlash() {
       this.tone(300, 0.11, 'sawtooth', 0.08, 0, 95);
     }
+
+    playWarp() {
+      const notes = [392, 523, 659, 784, 1046, 1318];
+      notes.forEach((f, idx) => this.tone(f, 0.11, 'triangle', 0.075, idx * 0.042, f * 1.12));
+    }
   }
 
   AA.RetroAudio = RetroAudio;

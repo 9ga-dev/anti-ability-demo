@@ -46,6 +46,10 @@
         ctx.setFieldLog(payload.postBattleMessage);
       }
 
+      if (payload.warpEffect) {
+        this.spawnWarpBurst(ctx.player.x, ctx.player.y);
+      }
+
       if (payload.victoryEnding) {
         this.openDialogue(ctx, 'ホロ酵素の賢者', '細胞守護者', [
           '見事じゃ！！最終アンチアビリティ『不可逆的阻害剤 Ω』を完全に中和したか！',
@@ -79,6 +83,51 @@
       this.damageFlash = 0;
       this.phSlipTimer = 0;
       this.heatTickTimer = 0;
+    },
+
+    spawnWarpBurst(x, y) {
+      if (!this.particles) this.particles = [];
+      if (!this.phLeakRipples) this.phLeakRipples = [];
+      if (!this.floatingTexts) this.floatingTexts = [];
+      const colors = ['#00f5d4', '#38bdf8', '#c084fc', '#e879f9'];
+      for (let i = 0; i < 28; i++) {
+        const ang = (Math.PI * 2 * i) / 28 + (i % 2) * 0.14;
+        const spd = 55 + (i % 3) * 38 + Math.random() * 24;
+        const life = 0.48 + Math.random() * 0.3;
+        this.particles.push({
+          x: x + Math.cos(ang) * 8,
+          y: y + Math.sin(ang) * 8,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          life,
+          maxLife: life,
+          r: 3 + (i % 2) * 1.4,
+          color: colors[i % colors.length],
+        });
+      }
+      this.phLeakRipples.push(
+        { x, y, radius: 8, maxRadius: 72, color: '#00f5d4', life: 0.55, maxLife: 0.55 },
+        { x, y, radius: 14, maxRadius: 108, color: '#c084fc', life: 0.78, maxLife: 0.78 }
+      );
+      this.floatingTexts.push({
+        x,
+        y: y - 28,
+        text: '🌀 転移完了!',
+        color: '#67e8f9',
+        life: 0.95,
+      });
+    },
+
+    /** 全体マップ（Mキー）等からフィールド滞在中のままワープした際の着地処理 */
+    applyWarpArrival(ctx, logMsg = '') {
+      this.portalCooldown = 0.8;
+      this.dialogue = null;
+      this.floatingTexts = [];
+      this.particles = [];
+      this.spawnMobsForArea(ctx);
+      this.spawnWarpBurst(ctx.player.x, ctx.player.y);
+      if (logMsg) ctx.setFieldLog(logMsg);
+      ctx.syncHud();
     },
 
     spawnMobsForArea(ctx) {
@@ -272,10 +321,10 @@
 
       const isMoving = mx !== 0 || my !== 0;
       let speed = stats.moveSpeed;
-      // 環境床 8: 高粘度・ATP消費フィールド（移動速度×0.68＋移動中ATP消費）
+      // 環境床 8: 高粘度・ATP消費フィールド（移動速度×0.68＋移動中ATP消費・pH異常時1.5倍）
       if (curTile === 8) {
         speed *= 0.68;
-        if (isMoving) player.atp = Math.max(0, player.atp - 4.5 * dt);
+        if (isMoving) player.atp = Math.max(0, player.atp - 4.5 * stats.phStatus.atpCostMult * dt);
       }
 
       // Shift ダッシュ（ATP 微消費、pH異常時は消費増加）
@@ -461,11 +510,11 @@
           });
 
           if (scaleMod.isWalled) {
-            ctx.setFieldLog(`⚠ 単位の壁（自分:${scaleMod.playerUnit} < 敵:${scaleMod.enemyUnit}）与ダメ1/100！レシピや進化で桁を上げよう！`);
+            ctx.setFieldLog(`⚠ 単位の壁（自分:${scaleMod.playerUnit} < 敵:${scaleMod.enemyUnit}）与ダメ95%カット(1/20)！メニューの構造進化から上位構造へ進化しよう！`);
             if (!this._lastWallWarn || this.time - this._lastWallWarn > 2.2) {
               this._lastWallWarn = this.time;
               ctx.pushChatLog(
-                `⚠️ [警告] 単位ランク差 (${scaleMod.playerUnit} < ${scaleMod.enemyUnit}) によりダメージが 1/100 に激減している！`,
+                `⚠️ [警告] 単位ランク差 (${scaleMod.playerUnit} < ${scaleMod.enemyUnit}) によりダメージが 95%カット(1/20) に激減！メニューの構造進化から上位構造へ進化してください`,
                 'warn'
               );
             }
@@ -608,18 +657,25 @@
     },
 
     /**
-     * プレイヤー被弾の統一処理（単位格差10倍・ラジカル軽減・水素結合断裂・ヒットストップ・画面シェイク）
+     * プレイヤー被弾の統一処理（単位格差5倍・格上Lv+5補正・ラジカル軽減・水素結合断裂・ヒットストップ・画面シェイク）
      */
     applyPlayerFieldDamage(ctx, source, stats, mult = 1.0, tag = '') {
       const player = ctx.player;
       if (player.invulnTimer > 0) return false;
 
       const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, source.maxHp || stats.maxHp);
+      const fieldLvGap = scaleMod.isWalled
+        ? { isHigher: false, gap: 0, dmgInMult: 1.0 }
+        : AA.DATA.getFieldLevelGapModifiers(player.level || 1, source.level || player.level || 1);
       let rawIn = Math.max(1, (source.atk || 20) * mult - stats.def * 0.32);
       if (source.isRadical && stats.radicalReduce > 0) {
         rawIn *= 1 - stats.radicalReduce;
       }
-      const dmg = Math.max(1, Math.round(rawIn * scaleMod.dmgInMult));
+      if (player.fieldAtkBoostTimer > 0) {
+        // プロテアーゼ阻害薬バフ中は切断・敵ダメージを35%軽減
+        rawIn *= 0.65;
+      }
+      const dmg = Math.max(1, Math.round(rawIn * scaleMod.dmgInMult * fieldLvGap.dmgInMult));
 
       player.hp = Math.max(1, player.hp - dmg);
       player.invulnTimer = 0.95;
@@ -651,7 +707,7 @@
         }
       }
 
-      const prefix = scaleMod.isWalled ? '⚠格差×10 ' : tag ? `${tag} ` : '';
+      const prefix = scaleMod.isWalled ? '⚠格差×5 ' : fieldLvGap.isHigher ? `⚠格上Lv+${fieldLvGap.gap} ` : tag ? `${tag} ` : '';
       this.floatingTexts.push({
         x: player.x,
         y: player.y - 22,
@@ -699,7 +755,7 @@
           this.projectiles.push({
             kind: 'radical_spread', x: mob.x + Math.cos(ang) * 14, y: mob.y + Math.sin(ang) * 14,
             vx: Math.cos(ang) * 200, vy: Math.sin(ang) * 200, radius: 6, life: 1.55,
-            atk: mob.atk * 0.9, maxHp: mob.maxHp, isRadical: true, deflectable: true, trail: [],
+            atk: mob.atk * 0.9, maxHp: mob.maxHp, level: mob.level, isRadical: true, deflectable: true, trail: [],
           });
         }
       } else if (pType === 'homing_proton') {
@@ -709,7 +765,7 @@
           this.projectiles.push({
             kind: 'proton_beam', x: mob.x + Math.cos(ang) * 14, y: mob.y + Math.sin(ang) * 14,
             vx: Math.cos(ang) * 145, vy: Math.sin(ang) * 145, speed: 155, homing: true,
-            radius: 7.5, life: 2.35, atk: mob.atk * 1.0, maxHp: mob.maxHp, isRadical: false, deflectable: true, trail: [],
+            radius: 7.5, life: 2.35, atk: mob.atk * 1.0, maxHp: mob.maxHp, level: mob.level, isRadical: false, deflectable: true, trail: [],
           });
         }
       } else if (pType === 'radical_spread') {
@@ -718,20 +774,20 @@
           this.projectiles.push({
             kind: 'radical_spread', x: mob.x + Math.cos(ang) * 14, y: mob.y + Math.sin(ang) * 14,
             vx: Math.cos(ang) * 205, vy: Math.sin(ang) * 205, radius: 6, life: 1.55,
-            atk: mob.atk * 0.95, maxHp: mob.maxHp, isRadical: true, deflectable: true, trail: [],
+            atk: mob.atk * 0.95, maxHp: mob.maxHp, level: mob.level, isRadical: true, deflectable: true, trail: [],
           });
         }
       } else if (pType === 'heavy_toxic') {
         this.projectiles.push({
           kind: 'heavy_toxic', x: mob.x + Math.cos(aimAngle) * 14, y: mob.y + Math.sin(aimAngle) * 14,
           vx: Math.cos(aimAngle) * 190, vy: Math.sin(aimAngle) * 190, radius: 8, life: 1.4,
-          atk: mob.atk * 1.1, maxHp: mob.maxHp, isRadical: true, deflectable: true, trail: [],
+          atk: mob.atk * 1.05, maxHp: mob.maxHp, level: mob.level, isRadical: true, deflectable: true, trail: [],
         });
       } else {
         this.projectiles.push({
           kind: 'proton_beam', x: mob.x + Math.cos(aimAngle) * 14, y: mob.y + Math.sin(aimAngle) * 14,
           vx: Math.cos(aimAngle) * 295, vy: Math.sin(aimAngle) * 295, radius: 7, life: 1.5,
-          atk: mob.atk * 1.05, maxHp: mob.maxHp, isRadical: false, deflectable: true, trail: [],
+          atk: mob.atk * 1.0, maxHp: mob.maxHp, level: mob.level, isRadical: false, deflectable: true, trail: [],
         });
       }
     },
@@ -740,7 +796,7 @@
       this.hazardZones.push({
         x, y, radius: acidPool ? 50 : 46,
         life: acidPool ? 3.2 : 2.3, maxLife: acidPool ? 3.2 : 2.3,
-        atk: source.atk * 0.65, maxHp: source.maxHp, isRadical: true, acidPool,
+        atk: source.atk * 0.65, maxHp: source.maxHp, level: source.level, isRadical: true, acidPool,
       });
     },
 
@@ -930,7 +986,7 @@
               while (diff > Math.PI) diff -= Math.PI * 2;
               while (diff < -Math.PI) diff += Math.PI * 2;
               if (!inSafe && dist <= 94 && Math.abs(diff) <= Math.PI / 3 + 0.12) {
-                const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.32, '🌊扇斬撃!');
+                const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.18, '🌊扇斬撃!');
                 if (respawned) return;
               }
               // Stage 3〜5 以降は扇状攻撃後に小さくバックステップ
@@ -948,7 +1004,7 @@
                 kind: 'donut', color: '#38bdf8', life: 0.36, maxLife: 0.36,
               });
               if (!inSafe && dist >= 44 && dist <= 116) {
-                const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.35, '⚡リング放電!');
+                const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.2, '⚡リング放電!');
                 if (respawned) return;
               }
               mob.aiState = 'idle';
@@ -962,7 +1018,7 @@
               if (!this.enemyBeams) this.enemyBeams = [];
               this.enemyBeams.push({ x1: mob.x, y1: mob.y, x2: bx2, y2: by2, width: 16, life: 0.34, maxLife: 0.34 });
               if (!inSafe && this.distPointToSegment(player.x, player.y, mob.x, mob.y, bx2, by2) <= 18) {
-                const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.45, '⚡電子ビーム!');
+                const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.24, '⚡電子ビーム!');
                 if (respawned) return;
               }
               if (stageNum >= 6) {
@@ -981,7 +1037,7 @@
               if (!this.delayedAoes) this.delayedAoes = [];
               this.delayedAoes.push({
                 x: player.x, y: player.y, radius: 50, timer: 0.78, maxTimer: 0.78,
-                atk: mob.atk, maxHp: mob.maxHp, isRadical: true,
+                atk: mob.atk, maxHp: mob.maxHp, level: mob.level, isRadical: true,
               });
               ctx.audio.playShoot();
               mob.aiState = 'idle';
@@ -1003,7 +1059,7 @@
                 life: 0.26, maxLife: 0.26,
               });
               if (!inSafe && dist <= 58) {
-                const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.25, mob.visualType === 'protease' ? '✂切断!' : '⚔強撃!');
+                const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.15, mob.visualType === 'protease' ? '✂切断!' : '⚔強撃!');
                 if (respawned) return;
               }
               mob.aiState = 'idle';
@@ -1029,7 +1085,7 @@
           }
 
           if (!inSafe && Math.hypot(player.x - mob.x, player.y - mob.y) < 25) {
-            const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.35, '💥突進!');
+            const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.22, '💥突進!');
             if (respawned) return;
             mob.aiTimer = 0;
           }
@@ -1285,6 +1341,7 @@
           this.spawnMobsForArea(ctx);
           ctx.audio.playConfirm();
           const newArea = AA.WORLD.AREAS[portal.targetArea];
+          ctx.registerUnlockedStage(newArea.stage);
           ctx.setFieldLog(`${newArea.name}（${newArea.tier}）に入った！`);
           ctx.toast(`エリア移動: ${newArea.name}`, 'gold');
           ctx.saveGame(true);
@@ -1390,7 +1447,7 @@
           this.openDialogue(ctx, npc.name, npc.role, [
             'リボソームは「レシピ帳（配列合成）」じゃ！Esc / X キーでメニューを開き、実在する配列を作ってみよ！',
             'ただし注意じゃ！同じアミノ酸を3つ以上連続で並べると構造が歪んで【凝集ペナルティ】を受けてしまうぞ。\nまずは「グルタチオン(Glu-Cys-Gly)」や「カルノシン(Ala-His)」などのTier 1レシピを狙うのがおすすめじゃ！',
-            'それと上位の単位ランク（nmol・μmol・mmol）の敵には【単位の壁（与ダメ1/100・被ダメ10倍）】がある。\nレシピ達成と進化で自分の桁を上げてから次の章へ挑むのじゃ！（H / Tab キーで画面UIを隠して景色も見られるぞ）',
+            'それと推奨単位ランク（nmol・μmol・mmol）に届いていない敵には【単位の壁（与ダメ95%カット(1/20)・被ダメ5倍）】がある。\nLv.15/Lv.38/Lv.65でメニューの「構造進化」から上位構造へ進化してから次の章へ挑むのじゃ！（H / Tab キーで画面UIを隠して景色も見られるぞ）',
           ], ['amino_acid', 'peptide_bond', 'ribosome', 'mol_unit']);
           break;
 
@@ -1549,14 +1606,14 @@
           this.openDialogue(ctx, npc.name, npc.role, [
             'ここは Stage 4『リソソームの酸性廃墟』(Lv.36〜48)！pH が酸性に傾きやすい危険地帯だが、実はチャンスでもある！',
             '酸性環境(pH 7.0未満)では塩基性アミノ酸(Lys / Arg / His)が正電荷を帯びて最大+40%も火力が上がるぞ！さらに配列の平均等電点(pI)と環境pHが近いと沈殿して物理DEFが+30%だ！',
-            'Lv.40＋Stage 3ボス撃破で次の Stage 5 神殿での【フォールディング(μmol)】が解放可能になるぞ！',
-          ], ['amino_acid', 'denaturation']);
+            'ボスの『強酸ハイドロラーゼ』は μmol 帯の強敵だ！Lv.38 になったらメニューの「構造進化・修復」から【フォールディング(μmol昇格)】を実行して挑もう！',
+          ], ['amino_acid', 'denaturation', 'chaperone_folding']);
           break;
 
         case 's6_guide':
           this.openDialogue(ctx, npc.name, npc.role, [
             'Stage 6『ミトコンドリア内膜』(Lv.61〜72) へようこそ！ここの敵は長射程の【貫通電子ビーム】や複合攻撃を仕掛けてくる強敵ばかりだ！',
-            'Lv.60＋Stage 5ボス撃破で【補酵素装備（mmol帯）】が解放される！さらに北の高熱クリステ地帯の奥には耐熱の隠し設計図『タキポリメラーゼ』が眠っているぞ！',
+            'Lv.65 に達するとメニューの「構造進化・修復」から【ホロ酵素化・補酵素装備（mmol昇格）】を解放できる！さらに北の高熱クリステ地帯の奥には耐熱の隠し設計図『タキポリメラーゼ』が眠っているぞ！',
           ], ['coenzyme_holo']);
           break;
 
