@@ -6,10 +6,42 @@
 
   const AA = (global.AntiAbility = global.AntiAbility || {});
 
-  const MAX_LEVEL = 100;
+  const PART1_MAX_LEVEL = 100;
+  const PART2_MAX_LEVEL = 9999; // 第2部リミッター解除後：Lv.999以上（実質青天井）
+  const MAX_LEVEL = PART1_MAX_LEVEL; // 後方互換用（第1部基準）
   const MAX_ACTIVE_RECIPES = 3;
-  const MAX_STAT_BONUS = 2.0; // 基礎値からのパーセント加算上限 +200%（最終強化倍率 最大 3.0倍）
-  const UNIT_NAMES = ['pmol', 'nmol', 'μmol', 'mmol'];
+  const PART1_STAT_CAP = 3.0;   // 第1部（Stage 1〜8）：最大 3.0倍（+200%）
+  const PART2_STAT_CAP = 15.0;  // 第2部（LIMIT BREAK後）：最大 15.0倍（+1400%・将来のサブユニット/翻訳後修飾拡張用）
+  const MAX_STAT_BONUS = PART1_STAT_CAP - 1.0;
+
+  /**
+   * 拡張可能な単位ランク定義テーブル（将来の Stage 10+ での mol / katal 等への段階拡張に対応）
+   * 配列にオブジェクトを追加するだけで getUnitRank / formatMol / computeTierBaseHp が自動連動
+   */
+  const UNIT_TIERS = [
+    { rank: 0, name: 'pmol', threshold: 0, scale: 1, minLv: 1, maxLv: 14, baseAtMin: 100, growthRate: 1.088, part: 1, label: '一次構造' },
+    { rank: 1, name: 'nmol', threshold: 1e3, scale: 1e3, minLv: 15, maxLv: 37, baseAtMin: 1.2e3, growthRate: 1.083, part: 1, label: '二次構造' },
+    { rank: 2, name: 'μmol', threshold: 1e6, scale: 1e6, minLv: 38, maxLv: 72, baseAtMin: 1.2e6, growthRate: 1.083, part: 1, label: '三次構造' },
+    { rank: 3, name: 'mmol', threshold: 1e9, scale: 1e9, minLv: 65, maxLv: 100, baseAtMin: 1.2e9, growthRate: 1.083, part: 1, label: 'ホロ酵素' },
+    { rank: 4, name: 'mol', threshold: 1e12, scale: 1e12, minLv: 125, maxLv: 220, baseAtMin: 1.2e12, growthRate: 1.045, part: 2, label: '核酸複合体（第2部拡張枠）' },
+    { rank: 5, name: 'katal', threshold: 1e15, scale: 1e15, minLv: 220, maxLv: 999, baseAtMin: 1.2e15, growthRate: 1.035, part: 2, label: '超分子触媒（第2部拡張枠）' },
+  ];
+  const UNIT_NAMES = UNIT_TIERS.map((t) => t.name);
+
+  /** 第2部リミッター解除（LIMIT BREAK）判定：Stage 8撃破・Stage 9到達・明示フラグのいずれかで解放 */
+  function isPart2Unlocked(player) {
+    if (!player) return false;
+    const f = player.flags || {};
+    return Boolean(f.part2_limit_break || f.game_cleared || f.s9_cleared || player.areaId === 'NUCLEOTIDE_SEA' || (player.level || 1) > PART1_MAX_LEVEL);
+  }
+
+  function getMaxLevel(player) {
+    return isPart2Unlocked(player) ? PART2_MAX_LEVEL : PART1_MAX_LEVEL;
+  }
+
+  function getStatCap(player) {
+    return isPart2Unlocked(player) ? PART2_STAT_CAP : PART1_STAT_CAP;
+  }
   const HBOND_REPAIR_COST = Object.freeze({ H: 2, O: 1, N: 1 });
   const PH_BUFFER_CRAFT_COST = Object.freeze({ C: 1, H: 3, O: 3 });
 
@@ -29,8 +61,9 @@
     },
     COENZYME: {
       level: 65,
+      requiredFlag: 's6_cleared',
       atomCost: Object.freeze({ C: 12, H: 14, O: 10, N: 10, S: 4 }),
-      label: 'Lv.65以上 ＋ ホロ酵素化コスト(C:12 H:14 O:10 N:10 S:4)',
+      label: 'Lv.65以上 ＆ Stage 6（ミトコンドリア内膜）中ボス撃破 ＋ 原子コスト(C:12 H:14 O:10 N:10 S:4)',
     },
     RECIPE_TIER_1: 8,
     RECIPE_TIER_2: 28,
@@ -47,12 +80,12 @@
     return 10 + Math.min(len, 16) + secBonus + foldBonus + collagenBonus;
   }
 
-  /** mol 単位ランク (0: pmol, 1: nmol, 2: μmol, 3: mmol) */
+  /** mol 単位ランク（UNIT_TIERS から自動判定：0:pmol, 1:nmol, 2:μmol, 3:mmol, 4:mol, 5:katal...） */
   function getUnitRank(pmolValue) {
     const v = Math.max(0, Number(pmolValue) || 0);
-    if (v >= 1e9) return 3;
-    if (v >= 1e6) return 2;
-    if (v >= 1e3) return 1;
+    for (let i = UNIT_TIERS.length - 1; i >= 0; i--) {
+      if (v >= UNIT_TIERS[i].threshold) return UNIT_TIERS[i].rank;
+    }
     return 0;
   }
 
@@ -97,10 +130,11 @@
 
   function formatMol(pmolValue) {
     const v = Math.max(0, Number(pmolValue) || 0);
-    if (v >= 1e9) return `${(v / 1e9).toFixed(2)} mmol`;
-    if (v >= 1e6) return `${(v / 1e6).toFixed(2)} μmol`;
-    if (v >= 1e3) return `${(v / 1e3).toFixed(2)} nmol`;
-    return `${Math.round(v)} pmol`;
+    for (let i = UNIT_TIERS.length - 1; i >= 1; i--) {
+      const t = UNIT_TIERS[i];
+      if (v >= t.threshold) return `${(v / t.scale).toFixed(2)} ${t.name}`;
+    }
+    return `${Math.round(v)} ${UNIT_TIERS[0].name}`;
   }
 
   /** 周辺環境pHの異常度判定（正常値 7.2〜7.6 外で毎ターン/毎秒 5% 変性スリップ＆ATP消費1.5倍） */
@@ -136,27 +170,57 @@
     };
   }
 
-  /** レベルシステム：必要経験値（全8ステージでLv.80〜100へテンポよく到達する曲線） */
-  function expForNextLevel(level) {
-    if (level >= MAX_LEVEL) return 0;
-    return Math.round(28 + level * 15 + level * level * 0.34);
+  /** レベルシステム：必要経験値（第1部 Lv.1〜100＋第2部 Lv.100〜青天井の滑らかな多項式カーブ） */
+  function expForNextLevel(level, player = null) {
+    const maxLv = player ? getMaxLevel(player) : PART2_MAX_LEVEL;
+    if (level >= maxLv) return 0;
+    if (level <= PART1_MAX_LEVEL) {
+      return Math.round(28 + level * 15 + level * level * 0.34);
+    }
+    const over = level - PART1_MAX_LEVEL;
+    // Lv.100以降は指数爆発させず Lv.150 / Lv.200 / Lv.300 へ滑らかに拡張できる2次多項式曲線
+    return Math.round(4928 + over * 185 + over * over * 1.15);
   }
 
-  function computeExpGain(playerLevel, enemyLevel, baseExp) {
-    if (playerLevel >= MAX_LEVEL) return { exp: 0, reason: 'MAX_LEVEL' };
-    if (Math.abs(playerLevel - enemyLevel) >= 10) {
-      return { exp: 0, reason: 'LEVEL_GAP' };
+  /**
+   * レベル差（diff = playerLv - enemyLv）による経験値減衰・ボーナス計算
+   * - 敵が5Lv以上格上 (enemyLv - playerLv >= 5): 120%〜150% ボーナス
+   * - 同格〜+2Lv (diff <= 2): 100%
+   * - +3〜4Lv格上 (diff = 3..4): 50%
+   * - +5〜7Lv格上 (diff = 5..7): 15%
+   * - +8Lv以上格上 (diff >= 8): 0%（獲得なし・素材集めは継続可能）
+   */
+  function computeExpGain(playerLevel, enemyLevel, baseExp, player = null) {
+    const maxLv = player ? getMaxLevel(player) : PART1_MAX_LEVEL;
+    if (playerLevel >= maxLv) return { exp: 0, mult: 0, diff: 0, reason: 'MAX_LEVEL' };
+    const diff = (playerLevel || 1) - (enemyLevel || 1);
+    if (diff >= 8) {
+      return { exp: 0, mult: 0, diff, reason: 'LEVEL_GAP' };
     }
-    return { exp: Math.max(1, Math.round(baseExp)), reason: 'OK' };
+    let mult = 1.0;
+    let reason = 'OK';
+    if (diff >= 5) {
+      mult = 0.15;
+      reason = 'DECAY_15';
+    } else if (diff >= 3) {
+      mult = 0.5;
+      reason = 'DECAY_50';
+    } else if (diff <= -5) {
+      const underGap = -diff;
+      mult = Math.min(1.5, 1.2 + (underGap - 5) * 0.06);
+      reason = 'BONUS_UNDER';
+    }
+    return { exp: Math.max(1, Math.round(baseExp * mult)), mult, diff, reason };
   }
 
   function grantExp(player, amount) {
-    if (amount <= 0 || player.level >= MAX_LEVEL) return 0;
+    const maxLv = getMaxLevel(player);
+    if (amount <= 0 || player.level >= maxLv) return 0;
     player.exp = (player.exp || 0) + amount;
     let gainedLevels = 0;
-    while (player.level < MAX_LEVEL) {
-      const need = expForNextLevel(player.level);
-      if (player.exp >= need) {
+    while (player.level < maxLv) {
+      const need = expForNextLevel(player.level, player);
+      if (need > 0 && player.exp >= need) {
         player.exp -= need;
         player.level += 1;
         gainedLevels += 1;
@@ -164,8 +228,8 @@
         break;
       }
     }
-    if (player.level >= MAX_LEVEL) {
-      player.level = MAX_LEVEL;
+    if (player.level >= maxLv) {
+      player.level = maxLv;
       player.exp = 0;
     }
     return gainedLevels;
@@ -387,18 +451,20 @@
   }
 
   function canUnlockCoenzyme(player) {
-    return (player.level || 1) >= LEVEL_LOCKS.COENZYME.level;
+    const lvOk = (player.level || 1) >= LEVEL_LOCKS.COENZYME.level;
+    const stage6Ok = Boolean(player.flags && player.flags[LEVEL_LOCKS.COENZYME.requiredFlag]);
+    return lvOk && stage6Ok;
   }
 
   function isCoenzymeUnlocked(player) {
-    const lvOk = (player.level || 1) >= LEVEL_LOCKS.COENZYME.level;
+    if (!canUnlockCoenzyme(player)) return false;
     const activated =
       Boolean(player.flags && player.flags.holo_unlocked) ||
       (Array.isArray(player.equippedCoenzymes) && player.equippedCoenzymes.length > 0);
-    return lvOk && activated;
+    return activated;
   }
 
-  /** レベル条件を満たしているのに未進化の段階を返す（HUDの「! 進化可能」アラート誘導用） */
+  /** レベル＆進行条件を満たしているのに未進化の段階を返す（HUDの「! 進化可能」アラート誘導用） */
   function getPendingEvolution(player) {
     const lv = player.level || 1;
     if (lv >= LEVEL_LOCKS.SECONDARY.level && (!player.secondaryStructure || player.secondaryStructure === 'NONE')) {
@@ -419,18 +485,19 @@
         tab: 'folding',
       };
     }
+    const canHolo = canUnlockCoenzyme(player);
     const holoActivated = isCoenzymeUnlocked(player);
-    if (lv >= LEVEL_LOCKS.COENZYME.level && !holoActivated) {
+    if (canHolo && !holoActivated) {
       return {
         id: 'COENZYME',
         level: LEVEL_LOCKS.COENZYME.level,
-        targetName: 'ホロ酵素化・補酵素装備（mmol 昇格）',
-        actionText: 'ホロ酵素化（活性ポケット解放）',
+        targetName: '活性ポケット拡張・ホロ酵素化（mmol 昇格）',
+        actionText: '活性ポケット拡張（ホロ酵素化）',
         tab: 'folding',
       };
     }
     if (
-      lv >= LEVEL_LOCKS.COENZYME.level &&
+      canHolo &&
       holoActivated &&
       (!player.equippedCoenzymes || player.equippedCoenzymes.length === 0) &&
       Array.isArray(player.ownedCoenzymes) &&
@@ -457,7 +524,7 @@
       return '⚠️ 単位不足！メニューの構造進化から上位構造へ進化してください（Lv.38〜 フォールディングで μmol 昇格）';
     }
     if (enemyRank >= 3) {
-      return '⚠️ 単位不足！メニューの構造進化から上位構造へ進化してください（Lv.65〜 ホロ酵素化＋補酵素装備で mmol 昇格）';
+      return '⚠️ 単位不足！メニューの構造進化から上位構造へ進化してください（Lv.65以上＆Stage 6突破で活性ポケット拡張→mmol昇格）';
     }
     return '⚠️ 単位不足！メニューの構造進化から上位構造へ進化してください';
   }
@@ -492,7 +559,7 @@
       id: 's1_ros', stage: 1, chapter: 1, areaName: 'Stage 1 細胞質の村',
       name: 'フリーラジカル', level: 2, exp: 32, isRadical: true,
       visualType: 'ros', aiType: 'ranged', projectileType: 'radical_spread', attackPatterns: ['ranged'],
-      color: '#fb7185', hp: 118, atk: 26, speed: 56,
+      color: '#fb7185', hp: 153, def: 10, atk: 35, speed: 70,
       dropTable: [
         { kind: 'atom', id: 'C', min: 1, max: 2, chance: 0.85 },
         { kind: 'atom', id: 'H', min: 2, max: 3, chance: 0.90 },
@@ -507,7 +574,7 @@
       id: 's1_peptide', stage: 1, chapter: 1, areaName: 'Stage 1 細胞質の村',
       name: '悪玉オリゴペプチド', level: 6, exp: 52, isRadical: false,
       visualType: 'bad_peptide', aiType: 'melee', attackPatterns: ['melee'],
-      color: '#f59e0b', hp: 189, atk: 43, speed: 60,
+      color: '#f59e0b', hp: 246, def: 16, atk: 59, speed: 75,
       dropTable: [
         { kind: 'atom', id: 'C', min: 1, max: 3, chance: 0.85 },
         { kind: 'atom', id: 'H', min: 1, max: 3, chance: 0.85 },
@@ -522,7 +589,7 @@
       id: 's1_micelle', stage: 1, chapter: 1, areaName: 'Stage 1 細胞質の村',
       name: '過酸化脂質ミセル', level: 10, exp: 75, isRadical: true,
       visualType: 'lipid_mutant', aiType: 'charger', attackPatterns: ['charger'],
-      color: '#f43f5e', hp: 311, atk: 74, speed: 64,
+      color: '#f43f5e', hp: 403, def: 27, atk: 102, speed: 80,
       dropTable: [
         { kind: 'atom', id: 'C', min: 2, max: 3, chance: 0.85 },
         { kind: 'atom', id: 'H', min: 2, max: 3, chance: 0.88 },
@@ -539,7 +606,7 @@
       id: 's2_pyruvate', stage: 2, chapter: 2, areaName: 'Stage 2 解糖系の水路',
       name: 'ピルビン酸ラジカル', level: 13, exp: 95, isRadical: true,
       visualType: 'ros', aiType: 'ranged', projectileType: 'proton_beam', attackPatterns: ['ranged'],
-      color: '#38bdf8', hp: 399, atk: 95, speed: 64,
+      color: '#38bdf8', hp: 519, def: 34, atk: 132, speed: 80,
       dropTable: [
         { kind: 'atom', id: 'C', min: 2, max: 3, chance: 0.85 },
         { kind: 'atom', id: 'H', min: 2, max: 4, chance: 0.88 },
@@ -553,7 +620,7 @@
       id: 's2_hexokinase', stage: 2, chapter: 2, areaName: 'Stage 2 解糖系の水路',
       name: '暴走キナーゼ断片', level: 17, exp: 125, isRadical: false,
       visualType: 'bad_peptide', aiType: 'melee', attackPatterns: ['fan_slash'],
-      color: '#06b6d4', hp: 2380, atk: 552, speed: 68,
+      color: '#06b6d4', hp: 3280, def: 204, atk: 767, speed: 85,
       dropTable: [
         { kind: 'atom', id: 'C', min: 2, max: 4, chance: 0.85 },
         { kind: 'atom', id: 'H', min: 2, max: 4, chance: 0.85 },
@@ -567,7 +634,7 @@
       id: 's2_lactate', stage: 2, chapter: 2, areaName: 'Stage 2 解糖系の水路',
       name: '乳酸アシドーシス塊', level: 21, exp: 158, isRadical: true,
       visualType: 'proton', aiType: 'ranged', projectileType: 'radical_spread', attackPatterns: ['acid_pool_aoe', 'ranged'],
-      color: '#22d3ee', hp: 3280, atk: 759, speed: 66,
+      color: '#22d3ee', hp: 4520, def: 281, atk: 1056, speed: 82,
       dropTable: [
         { kind: 'atom', id: 'C', min: 2, max: 4, chance: 0.85 },
         { kind: 'atom', id: 'H', min: 3, max: 4, chance: 0.88 },
@@ -577,12 +644,12 @@
       ],
     },
 
-    // Stage 3: 粗面小胞体の街道 (Lv.23-35, nmol帯・S初登場・Ca2+/Zn2+)
+    // Stage 3: 粗面小胞体の街道 (Lv.23-35, nmol帯・S初登場・補酵素ドロップ無し)
     s3_ox_ros: {
       id: 's3_ox_ros', stage: 3, chapter: 3, areaName: 'Stage 3 粗面小胞体の街道',
       name: '過酸化ラジカル', level: 25, exp: 195, isRadical: true,
       visualType: 'ros', aiType: 'ranged', projectileType: 'radical_spread', attackPatterns: ['spread_homing', 'donut_pulse'],
-      color: '#fb923c', hp: 5050, atk: 1210, speed: 70,
+      color: '#fb923c', hp: 6690, def: 433, atk: 1680, speed: 88,
       dropTable: [
         { kind: 'atom', id: 'C', min: 2, max: 3, chance: 0.80 },
         { kind: 'atom', id: 'H', min: 2, max: 4, chance: 0.86 },
@@ -591,15 +658,13 @@
         { kind: 'atom', id: 'S', min: 1, max: 2, chance: 0.45 },
         { kind: 'material', id: 'POLAR_FRAGMENT', chance: 0.20 },
         { kind: 'item', id: 'MOLECULAR_CHAPERONE', chance: 0.18 },
-        { kind: 'coenzyme', id: 'CA_ION', chance: 0.04, rare: true },
-        { kind: 'coenzyme', id: 'ZINC_ION', chance: 0.04, rare: true },
       ],
     },
     s3_thiol: {
       id: 's3_thiol', stage: 3, chapter: 3, areaName: 'Stage 3 粗面小胞体の街道',
       name: 'チオール変性ペプチド', level: 30, exp: 245, isRadical: false,
       visualType: 'bad_peptide', aiType: 'melee', attackPatterns: ['fan_slash', 'melee'],
-      color: '#f43f5e', hp: 7520, atk: 1800, speed: 74,
+      color: '#f43f5e', hp: 9970, def: 645, atk: 2500, speed: 92,
       dropTable: [
         { kind: 'atom', id: 'C', min: 2, max: 4, chance: 0.80 },
         { kind: 'atom', id: 'H', min: 2, max: 4, chance: 0.80 },
@@ -608,15 +673,13 @@
         { kind: 'atom', id: 'S', min: 1, max: 2, chance: 0.45 },
         { kind: 'material', id: 'POLAR_FRAGMENT', chance: 0.20 },
         { kind: 'item', id: 'MOLECULAR_CHAPERONE', chance: 0.18 },
-        { kind: 'coenzyme', id: 'CA_ION', chance: 0.04, rare: true },
-        { kind: 'coenzyme', id: 'ZINC_ION', chance: 0.04, rare: true },
       ],
     },
     s3_lipid: {
       id: 's3_lipid', stage: 3, chapter: 3, areaName: 'Stage 3 粗面小胞体の街道',
       name: '大型過酸化脂質体', level: 34, exp: 295, isRadical: true,
       visualType: 'lipid_mutant', aiType: 'charger', attackPatterns: ['double_charge'],
-      color: '#fbbf24', hp: 10350, atk: 2480, speed: 78,
+      color: '#fbbf24', hp: 13710, def: 887, atk: 3440, speed: 98,
       dropTable: [
         { kind: 'atom', id: 'C', min: 3, max: 4, chance: 0.80 },
         { kind: 'atom', id: 'H', min: 3, max: 4, chance: 0.80 },
@@ -625,17 +688,15 @@
         { kind: 'atom', id: 'S', min: 1, max: 2, chance: 0.30 },
         { kind: 'material', id: 'POLAR_FRAGMENT', chance: 0.20 },
         { kind: 'item', id: 'MOLECULAR_CHAPERONE', chance: 0.18 },
-        { kind: 'coenzyme', id: 'CA_ION', chance: 0.04, rare: true },
-        { kind: 'coenzyme', id: 'ZINC_ION', chance: 0.04, rare: true },
       ],
     },
 
-    // Stage 4: リソソームの酸性廃墟 (Lv.36-48, nmol上位〜μmol)
+    // Stage 4: リソソームの酸性廃墟 (Lv.36-48, nmol上位〜μmol・補酵素ドロップ無し)
     s4_acid_proton: {
       id: 's4_acid_proton', stage: 4, chapter: 4, areaName: 'Stage 4 リソソームの酸性廃墟',
       name: '強酸プロトン雲', level: 37, exp: 355, isRadical: true,
       visualType: 'proton', aiType: 'ranged', projectileType: 'proton_beam', attackPatterns: ['acid_pool_aoe', 'donut_pulse'],
-      color: '#84cc16', hp: 13140, atk: 3140, speed: 74,
+      color: '#84cc16', hp: 17420, def: 1126, atk: 4370, speed: 92,
       dropTable: [
         { kind: 'atom', id: 'C', min: 3, max: 4, chance: 0.82 },
         { kind: 'atom', id: 'H', min: 3, max: 5, chance: 0.92 },
@@ -644,14 +705,13 @@
         { kind: 'atom', id: 'S', min: 1, max: 2, chance: 0.35 },
         { kind: 'material', id: 'POLAR_FRAGMENT', chance: 0.20 },
         { kind: 'item', id: 'PH_BUFFER', chance: 0.22 },
-        { kind: 'coenzyme', id: 'CA_ION', chance: 0.04, rare: true },
       ],
     },
     s4_cathepsin: {
       id: 's4_cathepsin', stage: 4, chapter: 4, areaName: 'Stage 4 リソソームの酸性廃墟',
       name: 'カテプシン断片', level: 43, exp: 420, isRadical: false,
       visualType: 'protease', aiType: 'melee', attackPatterns: ['fan_slash', 'acid_pool_aoe'],
-      color: '#a3e635', hp: 3860000, atk: 927000, speed: 80,
+      color: '#a3e635', hp: 5060000, def: 330000, atk: 1290000, speed: 100,
       dropTable: [
         { kind: 'atom', id: 'C', min: 3, max: 5, chance: 0.84 },
         { kind: 'atom', id: 'H', min: 3, max: 5, chance: 0.86 },
@@ -660,14 +720,13 @@
         { kind: 'atom', id: 'S', min: 1, max: 2, chance: 0.40 },
         { kind: 'item', id: 'PH_BUFFER', chance: 0.20 },
         { kind: 'item', id: 'PROTEASE_INHIBITOR', chance: 0.14 },
-        { kind: 'coenzyme', id: 'ZINC_ION', chance: 0.04, rare: true },
       ],
     },
     s4_autophagy: {
       id: 's4_autophagy', stage: 4, chapter: 4, areaName: 'Stage 4 リソソームの酸性廃墟',
       name: '貪食リソソーム塊', level: 47, exp: 495, isRadical: true,
       visualType: 'lipid_mutant', aiType: 'charger', attackPatterns: ['double_charge', 'acid_pool_aoe'],
-      color: '#22c55e', hp: 5310000, atk: 1280000, speed: 82,
+      color: '#22c55e', hp: 6970000, def: 455000, atk: 1770000, speed: 102,
       dropTable: [
         { kind: 'atom', id: 'C', min: 3, max: 5, chance: 0.85 },
         { kind: 'atom', id: 'H', min: 4, max: 5, chance: 0.85 },
@@ -679,12 +738,12 @@
       ],
     },
 
-    // Stage 5: ゴルジ体の試練場 (Lv.49-60, μmol帯・オリゴ糖・Mg2+)
+    // Stage 5: ゴルジ体の試練場 (Lv.49-60, μmol帯・オリゴ糖・補酵素はStage 6以降限定)
     s5_proton: {
       id: 's5_proton', stage: 5, chapter: 5, areaName: 'Stage 5 ゴルジ体の試練場',
       name: '酸性プロトン塊', level: 51, exp: 580, isRadical: false,
       visualType: 'proton', aiType: 'ranged', projectileType: 'proton_beam', attackPatterns: ['donut_pulse', 'spread_homing'],
-      color: '#c084fc', hp: 7840000, atk: 1900000, speed: 78,
+      color: '#c084fc', hp: 10300000, def: 672000, atk: 2650000, speed: 98,
       dropTable: [
         { kind: 'atom', id: 'C', min: 3, max: 5, chance: 0.82 },
         { kind: 'atom', id: 'H', min: 4, max: 6, chance: 0.92 },
@@ -694,14 +753,13 @@
         { kind: 'material', id: 'IONIC_RING_MAT', chance: 0.20 },
         { kind: 'item', id: 'PH_BUFFER', chance: 0.15 },
         { kind: 'material', id: 'OLIGOSACCHARIDE', chance: 0.04, rare: true },
-        { kind: 'coenzyme', id: 'MG_ION', chance: 0.04, rare: true },
       ],
     },
     s5_glycan: {
       id: 's5_glycan', stage: 5, chapter: 5, areaName: 'Stage 5 ゴルジ体の試練場',
       name: '糖鎖大型変異体', level: 55, exp: 660, isRadical: false,
       visualType: 'lipid_mutant', aiType: 'charger', attackPatterns: ['double_charge', 'fan_slash'],
-      color: '#ec4899', hp: 10800000, atk: 2620000, speed: 78,
+      color: '#ec4899', hp: 14170000, def: 925000, atk: 3640000, speed: 98,
       dropTable: [
         { kind: 'atom', id: 'C', min: 3, max: 5, chance: 0.85 },
         { kind: 'atom', id: 'H', min: 3, max: 5, chance: 0.85 },
@@ -712,14 +770,13 @@
         { kind: 'item', id: 'PH_BUFFER', chance: 0.15 },
         { kind: 'item', id: 'PROTEASE_INHIBITOR', chance: 0.12 },
         { kind: 'material', id: 'OLIGOSACCHARIDE', chance: 0.04, rare: true },
-        { kind: 'coenzyme', id: 'MG_ION', chance: 0.04, rare: true },
       ],
     },
     s5_protease: {
       id: 's5_protease', stage: 5, chapter: 5, areaName: 'Stage 5 ゴルジ体の試練場',
       name: 'プロテアーゼ断片', level: 59, exp: 760, isRadical: true,
       visualType: 'protease', aiType: 'melee', attackPatterns: ['fan_slash', 'donut_pulse'],
-      color: '#a855f7', hp: 14850000, atk: 3600000, speed: 86,
+      color: '#a855f7', hp: 19490000, def: 1270000, atk: 5010000, speed: 108,
       dropTable: [
         { kind: 'atom', id: 'C', min: 4, max: 6, chance: 0.85 },
         { kind: 'atom', id: 'H', min: 4, max: 6, chance: 0.85 },
@@ -730,16 +787,15 @@
         { kind: 'item', id: 'PH_BUFFER', chance: 0.15 },
         { kind: 'item', id: 'PROTEASE_INHIBITOR', chance: 0.16 },
         { kind: 'material', id: 'OLIGOSACCHARIDE', chance: 0.04, rare: true },
-        { kind: 'coenzyme', id: 'MG_ION', chance: 0.04, rare: true },
       ],
     },
 
-    // Stage 6: ミトコンドリア内膜（電子伝達系）(Lv.61-72, μmol上位〜mmol入門) — レーザー＆複合AI！
+    // Stage 6: ミトコンドリア内膜（電子伝達系）(Lv.61-72, μmol上位・ここから補酵素ドロップ解禁！)
     s6_electron_beam: {
       id: 's6_electron_beam', stage: 6, chapter: 6, areaName: 'Stage 6 ミトコンドリア内膜',
       name: '高圧電子シューター', level: 63, exp: 890, isRadical: true,
       visualType: 'ros', aiType: 'ranged', projectileType: 'proton_beam', attackPatterns: ['laser_beam', 'spread_homing'],
-      color: '#38bdf8', hp: 21400000, atk: 5110000, speed: 82,
+      color: '#38bdf8', hp: 28370000, def: 1830000, atk: 7110000, speed: 102,
       dropTable: [
         { kind: 'atom', id: 'C', min: 4, max: 6, chance: 0.85 },
         { kind: 'atom', id: 'H', min: 4, max: 6, chance: 0.90 },
@@ -748,15 +804,15 @@
         { kind: 'atom', id: 'S', min: 2, max: 3, chance: 0.45 },
         { kind: 'material', id: 'IONIC_RING_MAT', chance: 0.22 },
         { kind: 'item', id: 'ATP_CAPSULE', chance: 0.25 },
-        { kind: 'coenzyme', id: 'NAD_PLUS', chance: 0.03, rare: true },
-        { kind: 'coenzyme', id: 'FAD', chance: 0.03, rare: true },
+        { kind: 'coenzyme', id: 'NAD_PLUS', chance: 0.04, rare: true },
+        { kind: 'coenzyme', id: 'FAD', chance: 0.04, rare: true },
       ],
     },
     s6_complex_pulse: {
       id: 's6_complex_pulse', stage: 6, chapter: 6, areaName: 'Stage 6 ミトコンドリア内膜',
       name: '暴走複合体III', level: 67, exp: 1020, isRadical: true,
       visualType: 'proton', aiType: 'ranged', projectileType: 'radical_spread', attackPatterns: ['donut_pulse', 'laser_beam'],
-      color: '#fbbf24', hp: 29400000, atk: 7040000, speed: 84,
+      color: '#fbbf24', hp: 39020000, def: 2520000, atk: 9790000, speed: 105,
       dropTable: [
         { kind: 'atom', id: 'C', min: 4, max: 6, chance: 0.85 },
         { kind: 'atom', id: 'H', min: 4, max: 6, chance: 0.88 },
@@ -765,14 +821,15 @@
         { kind: 'atom', id: 'S', min: 2, max: 3, chance: 0.45 },
         { kind: 'material', id: 'IONIC_RING_MAT', chance: 0.22 },
         { kind: 'item', id: 'CATALYST_BOOST', chance: 0.16 },
-        { kind: 'coenzyme', id: 'FAD', chance: 0.03, rare: true },
+        { kind: 'coenzyme', id: 'FAD', chance: 0.04, rare: true },
+        { kind: 'coenzyme', id: 'MG_ION', chance: 0.04, rare: true },
       ],
     },
     s6_superoxide: {
       id: 's6_superoxide', stage: 6, chapter: 6, areaName: 'Stage 6 ミトコンドリア内膜',
       name: 'スーパーオキシド突撃体', level: 71, exp: 1180, isRadical: true,
       visualType: 'lipid_mutant', aiType: 'charger', attackPatterns: ['double_charge', 'fan_slash'],
-      color: '#f97316', hp: 40500000, atk: 9680000, speed: 88,
+      color: '#f97316', hp: 53680000, def: 3470000, atk: 13460000, speed: 110,
       dropTable: [
         { kind: 'atom', id: 'C', min: 4, max: 6, chance: 0.85 },
         { kind: 'atom', id: 'H', min: 4, max: 6, chance: 0.85 },
@@ -780,116 +837,238 @@
         { kind: 'atom', id: 'N', min: 3, max: 5, chance: 0.85 },
         { kind: 'atom', id: 'S', min: 2, max: 3, chance: 0.45 },
         { kind: 'item', id: 'MOLECULAR_CHAPERONE', chance: 0.18 },
-        { kind: 'coenzyme', id: 'HEME_IRON', chance: 0.02, rare: true },
+        { kind: 'coenzyme', id: 'HEME_IRON', chance: 0.03, rare: true },
+        { kind: 'coenzyme', id: 'CA_ION', chance: 0.04, rare: true },
       ],
     },
 
     // Stage 7: 核膜孔の回廊 (Lv.73-84, mmol帯)
     s7_nuclease: {
       id: 's7_nuclease', stage: 7, chapter: 7, areaName: 'Stage 7 核膜孔の回廊',
-      name: '変異ヌクレアーゼ', level: 75, exp: 1360, isRadical: false,
+      name: '変異ヌクレアーゼ', level: 75, exp: 1650, isRadical: false,
       visualType: 'protease', aiType: 'melee', attackPatterns: ['fan_slash', 'laser_beam'],
-      color: '#a78bfa', hp: 7460000000, atk: 1720000000, speed: 88,
+      color: '#a78bfa', hp: 10730000000, def: 656000000, atk: 2410000000, speed: 110,
       dropTable: [
-        { kind: 'atom', id: 'C', min: 4, max: 7, chance: 0.85 },
-        { kind: 'atom', id: 'H', min: 4, max: 7, chance: 0.85 },
-        { kind: 'atom', id: 'O', min: 4, max: 6, chance: 0.85 },
-        { kind: 'atom', id: 'N', min: 4, max: 6, chance: 0.85 },
-        { kind: 'atom', id: 'S', min: 2, max: 3, chance: 0.45 },
-        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.22 },
-        { kind: 'item', id: 'PROTEASE_INHIBITOR', chance: 0.16 },
-        { kind: 'coenzyme', id: 'MG_ION', chance: 0.04, rare: true },
+        { kind: 'atom', id: 'C', min: 5, max: 8, chance: 0.90 },
+        { kind: 'atom', id: 'H', min: 5, max: 8, chance: 0.90 },
+        { kind: 'atom', id: 'O', min: 4, max: 7, chance: 0.88 },
+        { kind: 'atom', id: 'N', min: 4, max: 7, chance: 0.88 },
+        { kind: 'atom', id: 'S', min: 2, max: 4, chance: 0.65 },
+        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.32 },
+        { kind: 'item', id: 'PROTEASE_INHIBITOR', chance: 0.22 },
+        { kind: 'item', id: 'PH_BUFFER', chance: 0.20 },
+        { kind: 'coenzyme', id: 'MG_ION', chance: 0.08, rare: true },
+        { kind: 'coenzyme', id: 'CA_ION', chance: 0.07, rare: true },
       ],
     },
     s7_intercalator: {
       id: 's7_intercalator', stage: 7, chapter: 7, areaName: 'Stage 7 核膜孔の回廊',
-      name: '芳香族インターカレーター', level: 79, exp: 1580, isRadical: true,
-      visualType: 'heavy_metal', aiType: 'ranged', projectileType: 'heavy_toxic', attackPatterns: ['laser_beam', 'acid_pool_aoe'],
-      color: '#c084fc', hp: 10270000000, atk: 2360000000, speed: 84,
+      name: '芳香族インターカレーター', level: 79, exp: 1950, isRadical: true,
+      visualType: 'heavy_metal', aiType: 'ranged', projectileType: 'heavy_toxic', attackPatterns: ['laser_beam', 'acid_pool_aoe', 'spread_homing'],
+      color: '#c084fc', hp: 14770000000, def: 902000000, atk: 3320000000, speed: 105,
       dropTable: [
-        { kind: 'atom', id: 'C', min: 5, max: 7, chance: 0.85 },
-        { kind: 'atom', id: 'H', min: 4, max: 7, chance: 0.85 },
-        { kind: 'atom', id: 'O', min: 4, max: 6, chance: 0.85 },
-        { kind: 'atom', id: 'N', min: 4, max: 6, chance: 0.85 },
-        { kind: 'atom', id: 'S', min: 2, max: 3, chance: 0.45 },
-        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.22 },
-        { kind: 'item', id: 'CATALYST_BOOST', chance: 0.16 },
-        { kind: 'coenzyme', id: 'NAD_PLUS', chance: 0.025, rare: true },
-        { kind: 'coenzyme', id: 'FAD', chance: 0.025, rare: true },
+        { kind: 'atom', id: 'C', min: 5, max: 8, chance: 0.90 },
+        { kind: 'atom', id: 'H', min: 5, max: 8, chance: 0.90 },
+        { kind: 'atom', id: 'O', min: 4, max: 7, chance: 0.88 },
+        { kind: 'atom', id: 'N', min: 4, max: 7, chance: 0.88 },
+        { kind: 'atom', id: 'S', min: 2, max: 4, chance: 0.65 },
+        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.34 },
+        { kind: 'item', id: 'CATALYST_BOOST', chance: 0.22 },
+        { kind: 'item', id: 'MOLECULAR_CHAPERONE', chance: 0.20 },
+        { kind: 'coenzyme', id: 'NAD_PLUS', chance: 0.06, rare: true },
+        { kind: 'coenzyme', id: 'FAD', chance: 0.06, rare: true },
       ],
     },
     s7_histone_mut: {
       id: 's7_histone_mut', stage: 7, chapter: 7, areaName: 'Stage 7 核膜孔の回廊',
-      name: '暴走ヒストン複合体', level: 83, exp: 1820, isRadical: false,
+      name: '暴走ヒストン複合体', level: 83, exp: 2300, isRadical: false,
       visualType: 'lipid_mutant', aiType: 'charger', attackPatterns: ['double_charge', 'donut_pulse'],
-      color: '#f472b6', hp: 14130000000, atk: 3250000000, speed: 90,
+      color: '#f472b6', hp: 20310000000, def: 1240000000, atk: 4570000000, speed: 112,
       dropTable: [
-        { kind: 'atom', id: 'C', min: 5, max: 7, chance: 0.85 },
-        { kind: 'atom', id: 'H', min: 5, max: 7, chance: 0.85 },
-        { kind: 'atom', id: 'O', min: 4, max: 6, chance: 0.85 },
-        { kind: 'atom', id: 'N', min: 4, max: 6, chance: 0.85 },
-        { kind: 'atom', id: 'S', min: 2, max: 4, chance: 0.45 },
-        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.22 },
-        { kind: 'item', id: 'BUFFER_SOLUTION', chance: 0.16 },
-        { kind: 'coenzyme', id: 'ZINC_ION', chance: 0.04, rare: true },
+        { kind: 'atom', id: 'C', min: 6, max: 9, chance: 0.90 },
+        { kind: 'atom', id: 'H', min: 6, max: 9, chance: 0.90 },
+        { kind: 'atom', id: 'O', min: 5, max: 7, chance: 0.88 },
+        { kind: 'atom', id: 'N', min: 5, max: 7, chance: 0.88 },
+        { kind: 'atom', id: 'S', min: 3, max: 5, chance: 0.68 },
+        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.35 },
+        { kind: 'item', id: 'BUFFER_SOLUTION', chance: 0.24 },
+        { kind: 'item', id: 'MOLECULAR_CHAPERONE', chance: 0.22 },
+        { kind: 'coenzyme', id: 'ZINC_ION', chance: 0.08, rare: true },
       ],
     },
 
-    // Stage 8: 活性中心の深淵 (Lv.85-95, mmol帯最終エリア)
+    // Stage 8: 活性中心の深淵 (Lv.85-95, mmol帯最終エリア・複合パターン＆やり込み周回報酬)
     s8_heavy_hg: {
       id: 's8_heavy_hg', stage: 8, chapter: 8, areaName: 'Stage 8 活性中心の深淵',
-      name: '重金属イオン(Hg²⁺)', level: 86, exp: 2100, isRadical: true,
-      visualType: 'heavy_metal', aiType: 'ranged', projectileType: 'heavy_toxic', attackPatterns: ['laser_beam', 'spread_homing'],
-      color: '#f43f5e', hp: 18850000000, atk: 4200000000, speed: 86,
+      name: '重金属イオン(Hg²⁺)', level: 86, exp: 2800, isRadical: true,
+      visualType: 'heavy_metal', aiType: 'ranged', projectileType: 'heavy_toxic', attackPatterns: ['laser_beam', 'spread_homing', 'acid_pool_aoe'],
+      color: '#f43f5e', hp: 27200000000, def: 1630000000, atk: 5830000000, speed: 108,
       dropTable: [
-        { kind: 'atom', id: 'C', min: 5, max: 7, chance: 0.85 },
-        { kind: 'atom', id: 'H', min: 5, max: 7, chance: 0.85 },
-        { kind: 'atom', id: 'O', min: 4, max: 6, chance: 0.85 },
-        { kind: 'atom', id: 'N', min: 4, max: 6, chance: 0.85 },
-        { kind: 'atom', id: 'S', min: 2, max: 4, chance: 0.45 },
-        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.22 },
-        { kind: 'item', id: 'PROTEASE_INHIBITOR', chance: 0.16 },
-        { kind: 'coenzyme', id: 'MG_ION', chance: 0.04, rare: true },
-        { kind: 'coenzyme', id: 'NAD_PLUS', chance: 0.025, rare: true },
-        { kind: 'coenzyme', id: 'FAD', chance: 0.025, rare: true },
-        { kind: 'coenzyme', id: 'HEME_IRON', chance: 0.015, rare: true },
+        { kind: 'atom', id: 'C', min: 6, max: 10, chance: 0.92 },
+        { kind: 'atom', id: 'H', min: 6, max: 10, chance: 0.92 },
+        { kind: 'atom', id: 'O', min: 5, max: 8, chance: 0.90 },
+        { kind: 'atom', id: 'N', min: 5, max: 8, chance: 0.90 },
+        { kind: 'atom', id: 'S', min: 3, max: 5, chance: 0.75 },
+        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.38 },
+        { kind: 'item', id: 'PROTEASE_INHIBITOR', chance: 0.24 },
+        { kind: 'item', id: 'PH_BUFFER', chance: 0.24 },
+        { kind: 'coenzyme', id: 'MG_ION', chance: 0.07, rare: true },
+        { kind: 'coenzyme', id: 'NAD_PLUS', chance: 0.06, rare: true },
+        { kind: 'coenzyme', id: 'FAD', chance: 0.06, rare: true },
+        { kind: 'coenzyme', id: 'HEME_IRON', chance: 0.04, rare: true },
       ],
     },
     s8_protease: {
       id: 's8_protease', stage: 8, chapter: 8, areaName: 'Stage 8 活性中心の深淵',
-      name: '深淵プロテアーゼ刺客', level: 90, exp: 2450, isRadical: false,
-      visualType: 'protease', aiType: 'melee', attackPatterns: ['fan_slash', 'donut_pulse'],
-      color: '#fb7185', hp: 25930000000, atk: 5780000000, speed: 92,
+      name: '深淵プロテアーゼ刺客', level: 90, exp: 3300, isRadical: false,
+      visualType: 'protease', aiType: 'melee', attackPatterns: ['fan_slash', 'donut_pulse', 'acid_pool_aoe'],
+      color: '#fb7185', hp: 37420000000, def: 2250000000, atk: 8010000000, speed: 115,
       dropTable: [
-        { kind: 'atom', id: 'C', min: 5, max: 8, chance: 0.85 },
-        { kind: 'atom', id: 'H', min: 5, max: 8, chance: 0.85 },
-        { kind: 'atom', id: 'O', min: 5, max: 7, chance: 0.85 },
-        { kind: 'atom', id: 'N', min: 5, max: 7, chance: 0.85 },
-        { kind: 'atom', id: 'S', min: 2, max: 4, chance: 0.45 },
-        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.22 },
-        { kind: 'item', id: 'PROTEASE_INHIBITOR', chance: 0.18 },
-        { kind: 'item', id: 'BUFFER_SOLUTION', chance: 0.16 },
-        { kind: 'coenzyme', id: 'NAD_PLUS', chance: 0.025, rare: true },
-        { kind: 'coenzyme', id: 'FAD', chance: 0.025, rare: true },
-        { kind: 'coenzyme', id: 'HEME_IRON', chance: 0.015, rare: true },
+        { kind: 'atom', id: 'C', min: 7, max: 10, chance: 0.92 },
+        { kind: 'atom', id: 'H', min: 7, max: 10, chance: 0.92 },
+        { kind: 'atom', id: 'O', min: 6, max: 9, chance: 0.90 },
+        { kind: 'atom', id: 'N', min: 6, max: 9, chance: 0.90 },
+        { kind: 'atom', id: 'S', min: 3, max: 5, chance: 0.75 },
+        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.38 },
+        { kind: 'item', id: 'PROTEASE_INHIBITOR', chance: 0.25 },
+        { kind: 'item', id: 'BUFFER_SOLUTION', chance: 0.24 },
+        { kind: 'item', id: 'MOLECULAR_CHAPERONE', chance: 0.24 },
+        { kind: 'coenzyme', id: 'CA_ION', chance: 0.06, rare: true },
+        { kind: 'coenzyme', id: 'NAD_PLUS', chance: 0.06, rare: true },
+        { kind: 'coenzyme', id: 'FAD', chance: 0.06, rare: true },
+        { kind: 'coenzyme', id: 'HEME_IRON', chance: 0.04, rare: true },
       ],
     },
     s8_heavy_pb: {
       id: 's8_heavy_pb', stage: 8, chapter: 8, areaName: 'Stage 8 活性中心の深淵',
-      name: '鉛イオン突撃体(Pb²⁺)', level: 94, exp: 2900, isRadical: true,
-      visualType: 'heavy_metal', aiType: 'charger', attackPatterns: ['double_charge', 'laser_beam'],
-      color: '#e11d48', hp: 35670000000, atk: 7950000000, speed: 94,
+      name: '鉛イオン突撃体(Pb²⁺)', level: 94, exp: 3900, isRadical: true,
+      visualType: 'heavy_metal', aiType: 'charger', attackPatterns: ['double_charge', 'laser_beam', 'acid_pool_aoe'],
+      color: '#e11d48', hp: 51470000000, def: 3090000000, atk: 11020000000, speed: 118,
       dropTable: [
-        { kind: 'atom', id: 'C', min: 5, max: 8, chance: 0.85 },
-        { kind: 'atom', id: 'H', min: 5, max: 8, chance: 0.85 },
-        { kind: 'atom', id: 'O', min: 5, max: 7, chance: 0.85 },
-        { kind: 'atom', id: 'N', min: 5, max: 7, chance: 0.85 },
-        { kind: 'atom', id: 'S', min: 3, max: 4, chance: 0.45 },
-        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.22 },
-        { kind: 'item', id: 'CATALYST_BOOST', chance: 0.18 },
-        { kind: 'coenzyme', id: 'NAD_PLUS', chance: 0.025, rare: true },
-        { kind: 'coenzyme', id: 'FAD', chance: 0.025, rare: true },
-        { kind: 'coenzyme', id: 'HEME_IRON', chance: 0.015, rare: true },
+        { kind: 'atom', id: 'C', min: 7, max: 11, chance: 0.92 },
+        { kind: 'atom', id: 'H', min: 7, max: 11, chance: 0.92 },
+        { kind: 'atom', id: 'O', min: 6, max: 9, chance: 0.90 },
+        { kind: 'atom', id: 'N', min: 6, max: 9, chance: 0.90 },
+        { kind: 'atom', id: 'S', min: 4, max: 6, chance: 0.80 },
+        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.40 },
+        { kind: 'item', id: 'CATALYST_BOOST', chance: 0.26 },
+        { kind: 'item', id: 'MOLECULAR_CHAPERONE', chance: 0.24 },
+        { kind: 'coenzyme', id: 'ZINC_ION', chance: 0.07, rare: true },
+        { kind: 'coenzyme', id: 'NAD_PLUS', chance: 0.06, rare: true },
+        { kind: 'coenzyme', id: 'FAD', chance: 0.06, rare: true },
+        { kind: 'coenzyme', id: 'HEME_IRON', chance: 0.04, rare: true },
+      ],
+    },
+
+    // === 第2部（本番編）Stage 9: 塩基の海（ヌクレオチド・プール）(Lv.100-125, 第2部の入口・塩基群れ＆即死AoE) ===
+    s9_adenine: {
+      id: 's9_adenine', stage: 9, chapter: 9, areaName: 'Stage 9 塩基の海（ヌクレオチド・プール）',
+      name: 'アデニン (A)', level: 103, exp: 5800, isRadical: false,
+      baseCode: 'A', basePair: ['T', 'U'], ringType: 'purine',
+      visualType: 'nucleotide_base', aiType: 'ranged', projectileType: 'proton_beam',
+      attackPatterns: ['lethal_aoe_circle', 'spread_homing'],
+      color: '#38bdf8', hp: 100390000000, def: 6020000000, atk: 21770000000, speed: 120,
+      dropTable: [
+        { kind: 'atom', id: 'C', min: 8, max: 12, chance: 0.92 },
+        { kind: 'atom', id: 'H', min: 8, max: 12, chance: 0.92 },
+        { kind: 'atom', id: 'O', min: 6, max: 10, chance: 0.90 },
+        { kind: 'atom', id: 'N', min: 8, max: 12, chance: 0.95 },
+        { kind: 'atom', id: 'S', min: 3, max: 5, chance: 0.75 },
+        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.45 },
+        { kind: 'item', id: 'ATP_CAPSULE', chance: 0.30 },
+        { kind: 'coenzyme', id: 'NAD_PLUS', chance: 0.08, rare: true },
+      ],
+    },
+    s9_thymine: {
+      id: 's9_thymine', stage: 9, chapter: 9, areaName: 'Stage 9 塩基の海（ヌクレオチド・プール）',
+      name: 'チミン (T)', level: 107, exp: 6500, isRadical: true,
+      baseCode: 'T', basePair: ['A'], ringType: 'pyrimidine',
+      visualType: 'nucleotide_base', aiType: 'ranged', projectileType: 'radical_spread',
+      attackPatterns: ['lethal_aoe_laser', 'laser_beam'],
+      color: '#fb7185', hp: 120820000000, def: 7250000000, atk: 26210000000, speed: 120,
+      dropTable: [
+        { kind: 'atom', id: 'C', min: 8, max: 12, chance: 0.92 },
+        { kind: 'atom', id: 'H', min: 8, max: 12, chance: 0.92 },
+        { kind: 'atom', id: 'O', min: 7, max: 10, chance: 0.92 },
+        { kind: 'atom', id: 'N', min: 7, max: 11, chance: 0.92 },
+        { kind: 'atom', id: 'S', min: 3, max: 5, chance: 0.75 },
+        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.45 },
+        { kind: 'item', id: 'PH_BUFFER', chance: 0.28 },
+        { kind: 'coenzyme', id: 'FAD', chance: 0.08, rare: true },
+      ],
+    },
+    s9_guanine: {
+      id: 's9_guanine', stage: 9, chapter: 9, areaName: 'Stage 9 塩基の海（ヌクレオチド・プール）',
+      name: 'グアニン (G)', level: 111, exp: 7300, isRadical: false,
+      baseCode: 'G', basePair: ['C'], ringType: 'purine',
+      visualType: 'nucleotide_base', aiType: 'melee',
+      attackPatterns: ['lethal_aoe_donut', 'fan_slash'],
+      color: '#34d399', hp: 142500000000, def: 8550000000, atk: 30910000000, speed: 122,
+      dropTable: [
+        { kind: 'atom', id: 'C', min: 8, max: 13, chance: 0.92 },
+        { kind: 'atom', id: 'H', min: 8, max: 13, chance: 0.92 },
+        { kind: 'atom', id: 'O', min: 7, max: 11, chance: 0.92 },
+        { kind: 'atom', id: 'N', min: 8, max: 13, chance: 0.95 },
+        { kind: 'atom', id: 'S', min: 4, max: 6, chance: 0.78 },
+        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.48 },
+        { kind: 'item', id: 'MOLECULAR_CHAPERONE', chance: 0.28 },
+        { kind: 'coenzyme', id: 'MG_ION', chance: 0.08, rare: true },
+      ],
+    },
+    s9_cytosine: {
+      id: 's9_cytosine', stage: 9, chapter: 9, areaName: 'Stage 9 塩基の海（ヌクレオチド・プール）',
+      name: 'シトシン (C)', level: 118, exp: 8900, isRadical: false,
+      baseCode: 'C', basePair: ['G'], ringType: 'pyrimidine',
+      visualType: 'nucleotide_base', aiType: 'charger',
+      attackPatterns: ['lethal_aoe_grid', 'double_charge'],
+      color: '#fbbf24', hp: 183400000000, def: 11000000000, atk: 39780000000, speed: 124,
+      dropTable: [
+        { kind: 'atom', id: 'C', min: 8, max: 13, chance: 0.92 },
+        { kind: 'atom', id: 'H', min: 8, max: 13, chance: 0.92 },
+        { kind: 'atom', id: 'O', min: 7, max: 11, chance: 0.92 },
+        { kind: 'atom', id: 'N', min: 8, max: 12, chance: 0.95 },
+        { kind: 'atom', id: 'S', min: 4, max: 6, chance: 0.78 },
+        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.48 },
+        { kind: 'item', id: 'BUFFER_SOLUTION', chance: 0.28 },
+        { kind: 'coenzyme', id: 'ZINC_ION', chance: 0.08, rare: true },
+      ],
+    },
+    s9_uracil: {
+      id: 's9_uracil', stage: 9, chapter: 9, areaName: 'Stage 9 塩基の海（ヌクレオチド・プール）',
+      name: 'ウラシル (U)', level: 114, exp: 8000, isRadical: true,
+      baseCode: 'U', basePair: ['A'], ringType: 'pyrimidine',
+      visualType: 'nucleotide_base', aiType: 'ranged', projectileType: 'heavy_toxic',
+      attackPatterns: ['lethal_aoe_circle', 'lethal_aoe_laser', 'acid_pool_aoe'],
+      color: '#c084fc', hp: 159560000000, def: 9570000000, atk: 34610000000, speed: 125,
+      dropTable: [
+        { kind: 'atom', id: 'C', min: 8, max: 12, chance: 0.92 },
+        { kind: 'atom', id: 'H', min: 8, max: 12, chance: 0.92 },
+        { kind: 'atom', id: 'O', min: 8, max: 12, chance: 0.94 },
+        { kind: 'atom', id: 'N', min: 7, max: 11, chance: 0.92 },
+        { kind: 'atom', id: 'S', min: 4, max: 6, chance: 0.78 },
+        { kind: 'material', id: 'AROMATIC_MAT', chance: 0.48 },
+        { kind: 'item', id: 'CATALYST_BOOST', chance: 0.28 },
+        { kind: 'coenzyme', id: 'HEME_IRON', chance: 0.06, rare: true },
+      ],
+    },
+    s9_ssdna_boss: {
+      id: 's9_ssdna_boss', stage: 9, chapter: 9, areaName: 'Stage 9 塩基の海（ヌクレオチド・プール）',
+      name: 'オリゴヌクレオチド鎖（一本鎖DNA）', level: 122, exp: 32000, isRadical: true,
+      isFieldBoss: true, bossFlag: 's9_cleared',
+      visualType: 'ssdna_boss', aiType: 'ranged', projectileType: 'heavy_toxic',
+      attackPatterns: ['lethal_aoe_circle', 'lethal_aoe_laser', 'lethal_aoe_donut', 'lethal_aoe_grid', 'spread_homing'],
+      color: '#00f5d4', hp: 957680000000, def: 15890000000, atk: 49750000000, speed: 94,
+      dropTable: [
+        { kind: 'atom', id: 'C', min: 30, max: 40, chance: 1.0 },
+        { kind: 'atom', id: 'H', min: 30, max: 40, chance: 1.0 },
+        { kind: 'atom', id: 'O', min: 25, max: 35, chance: 1.0 },
+        { kind: 'atom', id: 'N', min: 30, max: 40, chance: 1.0 },
+        { kind: 'atom', id: 'S', min: 15, max: 20, chance: 1.0 },
+        { kind: 'item', id: 'MOLECULAR_CHAPERONE', min: 3, max: 3, chance: 1.0 },
+        { kind: 'item', id: 'PH_BUFFER', min: 3, max: 3, chance: 1.0 },
+        { kind: 'item', id: 'BUFFER_SOLUTION', min: 3, max: 3, chance: 1.0 },
+        { kind: 'coenzyme', id: 'HEME_IRON', chance: 0.35, rare: true },
+        { kind: 'coenzyme', id: 'CA_ION', chance: 0.35, rare: true },
       ],
     },
   };
@@ -944,12 +1123,13 @@
     peptide_bond: { term: '実在レシピ＆同時発動枠（最大3枠）', rpg: 'RPGでいうと：最大3つセットできるパッシブ装備', desc: 'Tier 1(Lv.8〜)・Tier 2(Lv.28〜)・Tier 3(Lv.55〜)および宝箱の隠し設計図から完成させたレシピを3枠選んで戦います。' },
     ribosome: { term: 'リボソーム（配列合成工場）', rpg: 'RPGでいうと：仲間合成屋', desc: '原子からアミノ酸を連結。同じアミノ酸3連続以上は凝集ペナルティ（Pro-Proは2連続なのでコラーゲンOK）。' },
     atp: { term: 'ATP（エネルギー通貨）', rpg: 'RPGでいうと：MP', desc: 'スキルやダッシュで消費。高粘度ゾーンでは移動中にも少しずつ消費されます。' },
-    mol_unit: { term: 'mol単位と「単位の壁」', rpg: 'RPGでいうと：桁違いの格差ルール', desc: '二次構造(Lv.15+)でnmol、フォールディング(Lv.38+)でμmol、ホロ酵素化＋補酵素(Lv.65+)でmmolへ昇格！推奨単位未満の敵には与ダメ95%カット(1/20)・被ダメ5倍。' },
+    mol_unit: { term: 'mol単位と「単位の壁」', rpg: 'RPGでいうと：桁違いの格差ルール', desc: '二次構造(Lv.15+)でnmol、フォールディング(Lv.38+)でμmol、活性ポケット拡張・ホロ酵素化(Lv.65+＆Stage 6突破)でmmolへ昇格！推奨単位未満の敵には与ダメ95%カット(1/20)・被ダメ5倍。' },
     secondary_structure: { term: '二次構造（αヘリックス / βシート）', rpg: 'RPGでいうと：Lv.15解放のジョブスタイル', desc: 'Lv.15＋残基5以上＋原子コストで解放。表裏陰影の帯状螺旋や矢印シートに進化し nmol 帯へ昇格します。' },
     denaturation: { term: '変性・水素結合断裂・pH環境崩壊', rpg: 'RPGでいうと：構造損傷＆地形状態異常', desc: 'H結合70%未満で攻防-20%、40%未満で攻防-50%＆レシピ効果半減（Rキー修復）。pHが正常域(7.2〜7.6)を外れると毎ターン/毎秒5%スリップ＆ATP消費1.5倍（Bキー中和）。' },
     chaperone_folding: { term: 'フォールディング（三次構造化）', rpg: 'RPGでいうと：Lv.38解放の立体覚醒', desc: 'Lv.38＋残基6以上＋原子コストで解放。μmol 帯の立体リボンタンパク質へ覚醒し、Stage 4〜6ボスに対抗できます！' },
-    coenzyme_holo: { term: '補酵素・ホロ酵素（活性ポケット）', rpg: 'RPGでいうと：Lv.65解放の伝説コア装備', desc: 'Lv.65＋原子コストでホロ酵素化を解放。補酵素を立体ポケットへ装備して mmol 帯へ到達！' },
+    coenzyme_holo: { term: '補酵素・ホロ酵素（活性ポケット拡張）', rpg: 'RPGでいうと：Lv.65＆Stage 6突破解放の伝説コア装備', desc: 'Lv.65以上かつStage 6中ボス撃破＋原子コストで活性ポケット拡張を解放。Stage 6以降で入手した補酵素を装備して mmol 帯へ到達！' },
     competitive_inhibition: { term: '部位破壊（ドメインブレイク）＆競合阻害', rpg: 'RPGでいうと：ボスの外殻シールド破壊＆2.0倍チャンス', desc: 'ボスの制御ドメインを競合阻害・制限酵素・弱点性質スキルで2〜3ターン削り割ると、2ターン行動不能＋被ダメ2.0倍の活性中心露出！' },
+    nucleotide_sea: { term: '塩基対合（A-T / G-C / A-U）＆即死AoE回避', rpg: 'RPGでいうと：第2部の群れ連鎖＆赤予兆回避バトル', desc: 'Stage 9の塩基エネミー（A/T/G/C/U）は相補塩基同士で水素結合リンクを形成。片方を倒すと相補ペアに連鎖崩壊ダメージ！赤い範囲予兆（2.5〜3.5秒）は即死級（最大HP90〜100%）のため必ず範囲外へダッシュ回避せよ！' },
   };
 
   /** 全8ステージのボス定義（目標6〜10ターン・通常25〜35%・大技50〜65%で逆算設計） */
@@ -1005,9 +1185,9 @@
       color: '#a855f7', accentColor: '#e9d5ff', shape: 'protease',
       antiName: '強酸スプラッシュ＆ペプチド切断', antiTelegraph: '活性刃が酸を帯びて光る！次ターン「ペプチド切断」が来る！',
       antiEffect: 'acid_cut', antiMult: 1.92,
-      rewards: { atoms: { C: 18, H: 22, O: 14, N: 14, S: 7 }, items: { PROTEASE_INHIBITOR: 2, BUFFER_SOLUTION: 2 }, coenzyme: 'HEME_IRON', unlockFlag: 'ch3_cleared' },
-      introText: 'Stage 5 ボス『分解酵素プロテアーゼ』(推奨Lv.58・μmol帯)が襲いかかる！倒せばヘム鉄確定入手！',
-      defeatText: 'プロテアーゼを制圧！『ヘム鉄（Fe²⁺）』を確定入手し、Stage 6『ミトコンドリア内膜』が開通（Lv.65でホロ酵素化・補酵素装備解放）！',
+      rewards: { atoms: { C: 18, H: 22, O: 14, N: 14, S: 7 }, items: { PROTEASE_INHIBITOR: 2, BUFFER_SOLUTION: 2 }, rare: 'プロテアーゼ活性核', unlockFlag: 'ch3_cleared' },
+      introText: 'Stage 5 ボス『分解酵素プロテアーゼ』(推奨Lv.58・μmol帯)が襲いかかる！三次構造とレシピ3枠・pH共鳴で撃破せよ！',
+      defeatText: 'プロテアーゼを制圧！Stage 6『ミトコンドリア内膜』が開通した！（Stage 6を突破すると活性ポケット拡張が解禁される！）',
     },
     BOSS_S6: {
       id: 'BOSS_S6', stage: 6, chapter: 6, recommendedLv: 70, recommendedUnitRank: 2, name: '活性酸素シトクロム', subtitle: 'Stage 6 中ボス (μmol帯)',
@@ -1016,66 +1196,82 @@
       color: '#38bdf8', accentColor: '#fde047', shape: 'thermal',
       antiName: '電子伝達ショートバースト', antiTelegraph: '高圧電子が収束中！次ターン「電子ショートバースト（変性＆封印）」！',
       antiEffect: 'denature_all', antiMult: 1.92,
-      rewards: { atoms: { C: 22, H: 24, O: 16, N: 16, S: 9 }, items: { ATP_CAPSULE: 3, CATALYST_BOOST: 2 }, coenzyme: 'NAD_PLUS', unlockFlag: 's6_cleared' },
+      rewards: { atoms: { C: 22, H: 24, O: 16, N: 16, S: 9 }, items: { ATP_CAPSULE: 3, CATALYST_BOOST: 2 }, coenzyme: 'HEME_IRON', unlockFlag: 's6_cleared' },
       introText: 'Stage 6 中ボス『活性酸素シトクロム』(推奨Lv.70・μmol帯)が電撃を纏い降臨！',
-      defeatText: '活性酸素シトクロムを安定化！補酵素『NAD⁺』を得て、Stage 7『核膜孔の回廊』(mmol帯)が開いた！',
+      defeatText: '活性酸素シトクロムを安定化！補酵素『ヘム鉄（Fe²⁺）』を確定入手し、Stage 7『核膜孔の回廊』(mmol帯)＆活性ポケット拡張（Lv.65+）が解禁された！',
     },
     BOSS_S7: {
       id: 'BOSS_S7', stage: 7, chapter: 7, recommendedLv: 80, recommendedUnitRank: 3, name: 'クロマチン変異複合体', subtitle: 'Stage 7 ボス (mmol帯)',
-      maxHp: 32500000000, maxDomain: 15000, weakness: 'aromatic', weaknessLabel: '芳香族（Trp/EcoRI）',
-      atk: 4010000000, def: 667000000, expReward: 5200,
+      maxHp: 37500000000, maxDomain: 18000, domainCutRatio: 0.5, domainHardness: 1.0, weakness: 'aromatic', weaknessLabel: '芳香族（Tyr/Trp/ルシフェラーゼ）または EcoRI',
+      atk: 4150000000, def: 720000000, expReward: 6800,
       color: '#c084fc', accentColor: '#f472b6', shape: 'misfold',
-      antiName: 'エピジェネティック封鎖', antiTelegraph: '二重螺旋が硬直！次ターン「エピジェネティック封鎖（スキル封印）」！',
-      antiEffect: 'seal_skills', antiMult: 1.94,
-      rewards: { atoms: { C: 26, H: 26, O: 18, N: 18, S: 12 }, items: { BUFFER_SOLUTION: 3, PROTEASE_INHIBITOR: 2 }, rare: '核膜孔通行証', unlockFlag: 's7_cleared' },
-      introText: 'Stage 7 ボス『クロマチン変異複合体』(推奨Lv.80・mmol帯)が核膜孔を封鎖している！',
-      defeatText: 'クロマチン変異複合体を解放！ついに最終エリア Stage 8『活性中心の深淵』への扉が開かれた！',
+      antiName: 'エピジェネティック封鎖', antiTelegraph: '二重螺旋が硬直！次ターン「エピジェネティック封鎖（スキル封印＆大ダメージ）」！',
+      antiEffect: 'seal_skills', antiMult: 2.1,
+      rewards: { atoms: { C: 32, H: 32, O: 24, N: 24, S: 16 }, items: { PH_BUFFER: 3, MOLECULAR_CHAPERONE: 3, BUFFER_SOLUTION: 3, PROTEASE_INHIBITOR: 2 }, coenzyme: 'ZINC_ION', rare: '核膜孔通行証', unlockFlag: 's7_cleared' },
+      introText: 'Stage 7 ボス『クロマチン変異複合体』(推奨Lv.80・mmol帯)が核膜孔を封鎖している！芳香族スキルや EcoRI で外殻を砕け！',
+      defeatText: 'クロマチン変異複合体を解放！補酵素『亜鉛イオン（Zn²⁺）』と大量原子を獲得し、ついに最終エリア Stage 8『活性中心の深淵』への扉が開かれた！',
     },
     BOSS_CH4: {
-      id: 'BOSS_CH4', stage: 8, chapter: 8, recommendedLv: 90, recommendedUnitRank: 3, name: '不可逆的阻害剤 Ω', subtitle: 'Stage 8 ラスボス (mmol帯)',
-      maxHp: 76000000000, maxDomain: 35000, weakness: 'restriction', weaknessLabel: '制限酵素（EcoRI/BamHI/競合阻害）',
-      atk: 9010000000, def: 1560000000, expReward: 9000,
+      id: 'BOSS_CH4', stage: 8, chapter: 8, recommendedLv: 90, recommendedUnitRank: 3, name: '不可逆的阻害剤 Ω', subtitle: 'Stage 8 ラスボス (mmol帯・2フェーズ総力戦)',
+      maxHp: 108000000000, maxDomain: 45000, domainCutRatio: 0.7, domainHardness: 1.25, weakness: 'restriction', weaknessLabel: '制限酵素（EcoRI/BamHI/競合阻害）',
+      atk: 9200000000, def: 1650000000, expReward: 15000,
       color: '#ef4444', accentColor: '#00f5d4', shape: 'inhibitor',
-      antiName: '重金属クラッシュ＆不可逆ロック', antiTelegraph: '⚠ 危険！重金属＆共有結合ロック充填中！「競合阻害」や「EcoRI切断」で砕け！',
-      antiEffect: 'irreversible_lock', antiMult: 1.95,
-      rewards: { atoms: { C: 30, H: 30, O: 22, N: 22, S: 15 }, items: { ATP_CAPSULE: 3, BUFFER_SOLUTION: 3, CATALYST_BOOST: 3 }, rare: '生命触媒の冠', unlockFlag: 'game_cleared' },
-      introText: 'ラスボス『不可逆的阻害剤 Ω』(推奨Lv.90・mmol帯)が深淵より降臨！外殻ドメインを破壊して完全中和せよ！',
-      defeatText: 'ついに『不可逆的阻害剤 Ω』を完全中和した！全8ステージ制覇おめでとう！',
+      antiName: '重金属クラッシュ＆不可逆ロック', antiTelegraph: '⚠ 危険！重金属＆共有結合ロック充填中！「競合阻害」「EcoRI切断」または「共有結合ガード」で耐えろ！',
+      antiEffect: 'irreversible_lock', antiMult: 2.1,
+      rewards: { atoms: { C: 50, H: 50, O: 40, N: 40, S: 25 }, items: { ATP_CAPSULE: 5, PH_BUFFER: 5, MOLECULAR_CHAPERONE: 5, BUFFER_SOLUTION: 5, CATALYST_BOOST: 5, PROTEASE_INHIBITOR: 3 }, coenzyme: 'FAD', rare: '生命触媒の冠', unlockFlag: 'game_cleared' },
+      introText: 'ラスボス『不可逆的阻害剤 Ω』(推奨Lv.90・mmol帯)が深淵より降臨！70%カットの超高耐久外殻を砕き、プロトンストームと共有結合ロックを突破せよ！',
+      defeatText: 'ついに『不可逆的阻害剤 Ω』を完全中和した！大量の希少原子・補酵素『FAD』・『生命触媒の冠』を獲得！全レシピ＆図鑑コンプリートを目指そう！',
     },
   };
 
   /** サブクエスト定義（EXP報酬強化） */
   const SUB_QUESTS = {
     lost_glu: { id: 'lost_glu', title: '迷子のグルタミン酸探し', giver: 'グルタミン酸の母（Stage 1）', desc: 'Stage 1 細胞質フィールド南東にはぐれた「迷子のグルタミン酸」を見つけよう。', rewardText: 'EXP+220 / C×8, H×10, O×6, N×4 / ATPカプセル×2' },
-    sulfur_hunt: { id: 'sulfur_hunt', title: '硫黄集め（ジスルフィドへの道）', giver: 'ヘリックス兄貴（Stage 1）', desc: 'Stage 3 以降で S（硫黄）原子を5個以上集めてヘリックス兄貴に見せよう。', rewardText: 'EXP+650 / 補酵素「FAD」 / 安定化バッファー×2' },
-    coenzyme_hunter: { id: 'coenzyme_hunter', title: '補酵素ハンター', giver: 'シャペロン師匠（Stage 5）', desc: '粗面小胞体(Stage 3)とゴルジ体(Stage 5)の試薬棚から「補酵素の欠片」を2個集めて報告しよう。', rewardText: 'EXP+1600 / 補酵素「NAD⁺」 / 触媒オーバードライブ×2' },
+    sulfur_hunt: { id: 'sulfur_hunt', title: '硫黄集め（ジスルフィドへの道）', giver: 'ヘリックス兄貴（Stage 1）', desc: 'Stage 3 以降で S（硫黄）原子を5個以上集めてヘリックス兄貴に見せよう。', rewardText: 'EXP+650 / 分子シャペロン×2 / 安定化バッファー×2' },
+    coenzyme_hunter: { id: 'coenzyme_hunter', title: '補酵素ハンター', giver: 'シャペロン師匠（Stage 5）', desc: '粗面小胞体(Stage 3)とゴルジ体(Stage 5)の試薬棚から「補酵素の欠片」を2個集め、Stage 6 突破後に報告しよう。', rewardText: 'EXP+1600 / 補酵素「NAD⁺」(Stage 6突破後) / 触媒オーバードライブ×2' },
   };
 
-  /** 進化単位ランク（0:pmol / 1:nmol / 2:μmol / 3:mmol）に応じた統一基礎HP曲線 */
+  /**
+   * 進化単位ランク（UNIT_TIERS）に応じた統一基礎HP曲線
+   * - Lv.1〜100（第1部）：既存バランス完全維持
+   * - Lv.101〜青天井（第2部）：指数爆発しない滑らかな2次多項式スケーリングで Stage 10/11/12... 拡張に対応
+   */
   function computeTierBaseHp(unitTier, level) {
-    const lv = Math.max(1, Math.min(MAX_LEVEL, Number(level) || 1));
-    if (unitTier === 0) {
-      return 100 * Math.pow(1.088, Math.max(0, Math.min(14, lv) - 1));
+    const lv = Math.max(1, Number(level) || 1);
+    const tierDef = UNIT_TIERS[Math.max(0, Math.min(UNIT_TIERS.length - 1, unitTier))] || UNIT_TIERS[0];
+    if (tierDef.rank < 3) {
+      const clamped = Math.max(tierDef.minLv, Math.min(tierDef.maxLv, lv));
+      return tierDef.baseAtMin * Math.pow(tierDef.growthRate, clamped - tierDef.minLv);
     }
-    if (unitTier === 1) {
-      return 1200 * Math.pow(1.083, Math.max(0, Math.min(37, lv) - 15));
+    if (tierDef.rank === 3) {
+      if (lv <= PART1_MAX_LEVEL) {
+        return tierDef.baseAtMin * Math.pow(tierDef.growthRate, Math.max(0, lv - tierDef.minLv));
+      }
+      // Lv.100超（第2部）：指数爆発を防ぎつつ Lv.125 / 150 / 200 / 300 へ滑らかに伸長
+      const lv100Base = tierDef.baseAtMin * Math.pow(tierDef.growthRate, PART1_MAX_LEVEL - tierDef.minLv);
+      const over = lv - PART1_MAX_LEVEL;
+      return lv100Base * (1 + over * 0.055 + over * over * 0.00045);
     }
-    if (unitTier === 2) {
-      return 1.2e6 * Math.pow(1.083, Math.max(0, Math.min(72, lv) - 38));
-    }
-    return 1.2e9 * Math.pow(1.083, Math.max(0, Math.min(100, lv) - 65));
+    // 将来の第2部上位単位（mol / katal 等）も同一ロジックで自動伸長
+    const overTier = Math.max(0, lv - tierDef.minLv);
+    return tierDef.baseAtMin * (1 + overTier * 0.05 + overTier * overTier * 0.00035);
   }
 
   /**
    * プレイヤーの実効ステータス算出
    * - 乗算インフレを完全排除し、基礎値 × (1 + ボーナス合計%) のパーセント加算ベースへ統一
-   * - 最強ビルドでも基礎値からの強化倍率は最大 3.0倍（+200%）を厳格キャップ
+   * - 第1部（Stage 1〜8）：強化倍率 最大 3.0倍（+200%）キャップ
+   * - 第2部（LIMIT BREAK後）：強化倍率 最大 PART2_STAT_CAP（15.0倍 / +1400%）へ上限拡張
    * - 水素結合70%未満で攻防-20%、40%未満で攻防-50%＋レシピ効果半減
    */
   function computePlayerStats(player) {
     const chain = player.chain || ['Met'];
     const len = chain.length;
-    const level = Math.max(1, Math.min(MAX_LEVEL, Number(player.level) || 1));
+    const part2LimitBreak = isPart2Unlocked(player);
+    const maxLevel = getMaxLevel(player);
+    const statCap = getStatCap(player);
+    const maxBonusCap = statCap - 1.0;
+    const level = Math.max(1, Math.min(maxLevel, Number(player.level) || 1));
 
     // 進化段階と単位ランクの確定（一次:pmol / 二次:nmol / 三次:μmol / ホロ+補酵素:mmol）
     const secKey = isSecondaryUnlocked(player) ? (player.secondaryStructure || 'NONE') : 'NONE';
@@ -1209,10 +1405,10 @@
     if ((mats.ATP_SYNTHASE_SHARD || 0) > 0) atpRegen += 2;
     if ((mats.OLIGOSACCHARIDE || 0) > 0) denatureResist += 0.06;
 
-    // === パーセント加算の最終合算＆最大 +200%（3.0倍）厳格キャップ ===
-    const hpBonusTotal = Math.min(MAX_STAT_BONUS, Math.max(0, chainHpBonus + evoHpBonus + effRecipeHpBonus + coHpBonus + matHpBonus));
-    const atkBonusTotal = Math.min(MAX_STAT_BONUS, Math.max(-0.5, aaAtkBonus + evoAtkBonus + effRecipeAtkBonus + coAtkBonus + piInfo.phAtkBonus + matAtkBonus));
-    const defBonusTotal = Math.min(MAX_STAT_BONUS, Math.max(-0.5, aaDefBonus + evoDefBonus + effRecipeDefBonus + coDefBonus + piInfo.isoDefBonus));
+    // === パーセント加算の最終合算＆上限キャップ（第1部 3.0倍 / 第2部 LIMIT BREAK後 PART2_STAT_CAP） ===
+    const hpBonusTotal = Math.min(maxBonusCap, Math.max(0, chainHpBonus + evoHpBonus + effRecipeHpBonus + coHpBonus + matHpBonus));
+    const atkBonusTotal = Math.min(maxBonusCap, Math.max(-0.5, aaAtkBonus + evoAtkBonus + effRecipeAtkBonus + coAtkBonus + piInfo.phAtkBonus + matAtkBonus));
+    const defBonusTotal = Math.min(maxBonusCap, Math.max(-0.5, aaDefBonus + evoDefBonus + effRecipeDefBonus + coDefBonus + piInfo.isoDefBonus));
 
     const hpMultTotal = 1.0 + hpBonusTotal;
     const atkMultTotal = 1.0 + atkBonusTotal;
@@ -1222,7 +1418,7 @@
     const spamCombatMult = spam.hasSpamPenalty ? 0.65 : 1.0;
 
     // 進化段階ごとの単位ランク最低床（凝集ペナルティ時でも進化単位を下回らない安全床）
-    const minUnitFloor = unitTier === 3 ? 1e9 : unitTier === 2 ? 1e6 : unitTier === 1 ? 1e3 : 50;
+    const minUnitFloor = unitTier >= 1 ? (UNIT_TIERS[unitTier]?.threshold || 1e9) : 50;
 
     const maxHp = Math.max(minUnitFloor, Math.round(baseHp * hpMultTotal * spamHpMult));
     const maxAtp =
@@ -1254,6 +1450,7 @@
     return {
       baseHp, baseAtk, baseDef,
       hpMultTotal, atkMultTotal, defMultTotal,
+      part2LimitBreak, maxLevel, statCap,
       maxHp, maxAtp, atk, def, moveSpeed, attackReach, atpRegen,
       hpRegenRatio: Math.min(0.25, hpRegenRatio),
       denatureResist: Math.min(0.85, denatureResist + (statusReduce50 ? 0.25 : 0)),
@@ -1300,11 +1497,19 @@
   }
 
   AA.DATA = {
+    PART1_MAX_LEVEL,
+    PART2_MAX_LEVEL,
     MAX_LEVEL,
     MAX_ACTIVE_RECIPES,
+    PART1_STAT_CAP,
+    PART2_STAT_CAP,
     MAX_STAT_BONUS,
     LEVEL_LOCKS,
+    UNIT_TIERS,
     UNIT_NAMES,
+    isPart2Unlocked,
+    getMaxLevel,
+    getStatCap,
     HBOND_REPAIR_COST,
     PH_BUFFER_CRAFT_COST,
     computeMaxHBonds,

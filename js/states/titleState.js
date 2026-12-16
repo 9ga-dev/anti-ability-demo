@@ -38,6 +38,10 @@
       if (resetBtn) {
         resetBtn.classList.toggle('hidden', !hasSave);
       }
+      const resyncBtn = document.getElementById('btn-resync-save-title');
+      if (resyncBtn) {
+        resyncBtn.classList.toggle('hidden', !hasSave);
+      }
       const howto = document.getElementById('title-howto-panel');
       if (howto) howto.classList.add('hidden');
     },

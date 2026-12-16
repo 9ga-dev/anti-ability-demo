@@ -2,12 +2,16 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#040d13" />
   <title>アンチアビリティ（ANTI-ABILITY）— タンパク質リボンモデルRPG</title>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div id="game-shell">
+  <div id="viewport-stage">
+    <div id="game-shell">
     <!-- メイン描画キャンバス -->
     <canvas id="game-canvas" width="960" height="600"></canvas>
 
@@ -59,6 +63,7 @@
       <div class="hud-top-actions">
         <span id="hud-state-tag" class="state-tag">STATE: FIELD</span>
         <div class="hud-btn-group">
+          <button id="btn-vpad-toggle" class="mini-btn" title="仮想コントローラー ON/OFF">🕹 PAD</button>
           <button id="btn-mute" class="mini-btn" title="サウンド ON/OFF">🔊 音ON</button>
           <button id="btn-open-menu" class="mini-btn accent menu-btn-wrap" title="メニュー (Esc / X)">
             ☰ メニュー
@@ -136,7 +141,9 @@
         <div id="field-log-line" class="field-log">細胞質の村へようこそ！ WASD/矢印で移動、Enter/Zで会話、Spaceでリボン攻撃。</div>
         <div class="controls-strip">
           <span><kbd>WASD/矢印</kbd> 移動</span>
+          <span><kbd>Shift</kbd> 回避ダッシュ</span>
           <span><kbd>Space</kbd> 攻撃</span>
+          <span><kbd>Q</kbd> 共鳴スキル</span>
           <span><kbd>Enter/Z</kbd> 話す・宝箱</span>
           <span><kbd>1-4</kbd> アイテム</span>
           <span><kbd>R</kbd> H修復</span>
@@ -166,6 +173,10 @@
         <div class="title-eyebrow">2D PROTEIN RIBBON MODEL RPG</div>
         <h1 class="title-main">アンチアビリティ</h1>
         <div class="title-sub">ANTI-ABILITY</div>
+        <div class="title-meta-row">
+          <span class="version-pill">v0.9 Public Beta (Stage 1-9)</span>
+          <span class="platform-pill">⌨ PCキーボード / 📱 スマホ仮想パッド対応</span>
+        </div>
         <p class="title-lead">
           1個のアミノ酸「メチオニン」から始まる分子の大冒険。<br />
           原子を集め、鎖を伸ばし、立体構造へフォールディングして「変性（アンチアビリティ）」に立ち向かえ！
@@ -173,20 +184,20 @@
         <div class="title-actions">
           <button id="btn-new-game" class="primary-btn">▶ ニューゲーム</button>
           <button id="btn-continue-game" class="secondary-btn hidden">↺ つづきから</button>
+          <button id="btn-resync-save-title" class="secondary-btn hidden" title="Lv.65未満やStage 6未突破でmmol化したセーブを適正ランクへ再同期">🔄 ステータス適正ランク再同期</button>
           <button id="btn-reset-save-title" class="secondary-btn danger-outline hidden">🗑 データ初期化 (1秒長押し)</button>
           <button id="btn-how-to-play" class="secondary-btn">？ 操作説明</button>
         </div>
         <div id="title-howto-panel" class="howto-box hidden">
-          <h3>操作方法 &amp; ゲームのコツ</h3>
+          <h3>操作方法 &amp; ゲームのコツ（PC / スマホ・タブレット対応）</h3>
           <ul>
-            <li><strong>移動</strong>：<kbd>W A S D</kbd> または <kbd>矢印キー</kbd>（<kbd>Shift</kbd> でATP消費ダッシュ）</li>
-            <li><strong>決定 / 会話 / 調べる</strong>：<kbd>Enter</kbd> または <kbd>Z</kbd>（画面クリックも対応）</li>
-            <li><strong>雑魚戦（リアルタイム）</strong>：<kbd>Space</kbd> でペプチド鎖をムチのように振って攻撃！</li>
+            <li><strong>スマホ・タブレット操作</strong>：画面左下の<strong>仮想スティック</strong>で360度移動しながら、右下の<strong>攻撃・回避ダッシュ・スキル・メニュー</strong>を同時押し（マルチタッチ）できます。右上 <code>🕹 PAD</code> ボタンでいつでもON/OFF切替可能！</li>
+            <li><strong>移動 &amp; 回避ダッシュ</strong>：<kbd>W A S D</kbd> / <kbd>矢印キー</kbd>（<kbd>Shift</kbd> または <strong>ダッシュボタン</strong>でATP消費回避ステップ＆高速ダッシュ！第2部の赤AoE回避に必須）</li>
+            <li><strong>攻撃 &amp; フィールドスキル</strong>：<kbd>Space</kbd> でリボン攻撃、<kbd>Q</kbd>（またはスキルボタン）でATP消費の360°共鳴波を放ち敵弾も弾き返し！</li>
+            <li><strong>決定 / 会話 / 調べる</strong>：<kbd>Enter</kbd> / <kbd>Z</kbd>（画面タップ・スキルボタン近接時でも反応）</li>
             <li><strong>ボス戦（ターン制）</strong>：ボスの「変性予兆」に合わせて防御スキルや「アンチアビリティ」で対抗！</li>
-            <li><strong>メニュー開閉</strong>：<kbd>Esc</kbd> または <kbd>X</kbd>（レシピ帳・構造進化・補酵素装備・図鑑）</li>
-            <li><strong>フィールドHUD表示切替</strong>：<kbd>H</kbd> または <kbd>Tab</kbd> でUIを一括非表示／再表示</li>
-            <li><strong>構造修復 &amp; 環境中和</strong>：<kbd>R</kbd> で原子消費して水素結合修復、<kbd>B</kbd> でpH緩衝液をクイック使用</li>
-            <li><strong>探索便利機能</strong>：<kbd>M</kbd> で全8ステージ全体マップ、<kbd>1</kbd>〜<kbd>4</kbd> でホットバーアイテム即時使用</li>
+            <li><strong>メニュー開閉</strong>：<kbd>Esc</kbd> / <kbd>X</kbd>（レシピ帳・構造進化・補酵素装備・ステージワープ・図鑑）</li>
+            <li><strong>構造修復 &amp; 環境中和</strong>：<kbd>R</kbd> で水素結合修復、<kbd>B</kbd> でpH緩衝液、<kbd>M</kbd> で全体マップ、<kbd>1</kbd>〜<kbd>4</kbd> でホットバー即時使用</li>
           </ul>
         </div>
       </div>
@@ -197,7 +208,7 @@
       <div class="world-map-shell rpg-panel">
         <header class="menu-header">
           <div class="menu-title-group">
-            <h2>🗺 全8ステージ接続図 ＆ 現在エリア拡大マップ</h2>
+            <h2>🗺 ステージ接続図（第1部＋第2部）＆ 現在エリア拡大マップ</h2>
             <span class="state-tag">🌀 解放済みクリックで即ワープ</span>
           </div>
           <button id="btn-close-worldmap" class="mini-btn accent">✕ とじる (M / Esc)</button>
@@ -260,19 +271,58 @@
       <canvas id="ui-loupe-canvas" width="128" height="128"></canvas>
       <span id="ui-loupe-label" class="ui-loupe-label">2.2× RIBBON</span>
     </div>
+    </div>
   </div>
 
-  <!-- モジュールスクリプト（file:// 直開き対応のため依存順に読み込み） -->
-  <script src="js/stateMachine.js"></script>
-  <script src="js/audio.js"></script>
-  <script src="js/data.js"></script>
-  <script src="js/world.js"></script>
-  <script src="js/ribbonRenderer.js"></script>
-  <script src="js/uiFx.js"></script>
-  <script src="js/states/titleState.js"></script>
-  <script src="js/states/fieldState.js"></script>
-  <script src="js/states/bossBattleState.js"></script>
-  <script src="js/states/menuState.js"></script>
-  <script src="js/main.js"></script>
+  <!-- モバイル・タブレット用 マルチタッチ仮想コントローラー（左下：アナログスティック / 右下：アクションボタン） -->
+  <div id="virtual-pad" class="virtual-pad hidden" aria-label="仮想コントローラー">
+    <div id="vpad-stick-zone" class="vpad-stick-zone">
+      <div id="vpad-stick-base" class="vpad-stick-base">
+        <div class="vpad-stick-ring"></div>
+        <div id="vpad-stick-knob" class="vpad-stick-knob"></div>
+      </div>
+    </div>
+
+    <div id="vpad-actions" class="vpad-actions">
+      <div class="vpad-utility-row">
+        <button type="button" id="vpad-btn-map" class="vpad-btn vpad-mini" data-vpad-action="map" aria-label="全体マップ">
+          <span class="vpad-btn-ico">🗺</span>
+          <span class="vpad-btn-sub">マップ</span>
+        </button>
+        <button type="button" id="vpad-btn-menu" class="vpad-btn vpad-mini" data-vpad-action="menu" aria-label="メニュー">
+          <span class="vpad-btn-ico">☰</span>
+          <span class="vpad-btn-sub">メニュー</span>
+        </button>
+      </div>
+      <div class="vpad-combat-cluster">
+        <button type="button" id="vpad-btn-skill" class="vpad-btn vpad-skill" data-vpad-action="skill" aria-label="スキル・調べる">
+          <span class="vpad-btn-ico">✨</span>
+          <span class="vpad-btn-sub">スキル</span>
+        </button>
+        <button type="button" id="vpad-btn-dash" class="vpad-btn vpad-dash" data-vpad-action="dash" aria-label="回避ダッシュ">
+          <span class="vpad-btn-ico">💨</span>
+          <span class="vpad-btn-sub">回避ダッシュ</span>
+        </button>
+        <button type="button" id="vpad-btn-attack" class="vpad-btn vpad-attack" data-vpad-action="attack" aria-label="通常攻撃">
+          <span class="vpad-btn-ico">⚔</span>
+          <span class="vpad-btn-sub">攻撃</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- モジュールスクリプト（GitHub Pages サブディレクトリ / file:// 両対応の相対パス） -->
+  <script src="./js/stateMachine.js"></script>
+  <script src="./js/audio.js"></script>
+  <script src="./js/data.js"></script>
+  <script src="./js/world.js"></script>
+  <script src="./js/ribbonRenderer.js"></script>
+  <script src="./js/uiFx.js"></script>
+  <script src="./js/virtualPad.js"></script>
+  <script src="./js/states/titleState.js"></script>
+  <script src="./js/states/fieldState.js"></script>
+  <script src="./js/states/bossBattleState.js"></script>
+  <script src="./js/states/menuState.js"></script>
+  <script src="./js/main.js"></script>
 </body>
 </html>

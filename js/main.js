@@ -57,6 +57,9 @@
         folding_unlocked: false,
         holo_unlocked: false,
         game_cleared: false,
+        s9_cleared: false,
+        part2_limit_break: false,
+        emergency_refold_ready: false,
       },
       quests: {
         lost_glu: 'not_started',
@@ -81,9 +84,26 @@
       stateMachine: null,
       hudHidden: false,
       worldMapOpen: false,
+      shellScale: 1,
       _notifiedEvoId: null,
       _obtainBatch: new Map(),
       _obtainBatchTimer: null,
+
+      /** 画面サイズ・縦横向きに応じて 960x600 のゲーム画面をアスペクト比維持のまま自動フィット */
+      fitViewport() {
+        const shell = document.getElementById('game-shell');
+        if (!shell) return;
+        const vv = global.visualViewport;
+        const vw = Math.max(240, vv ? vv.width : global.innerWidth);
+        const vh = Math.max(200, vv ? vv.height : global.innerHeight);
+        const isPortraitMobile = vh > vw && vw <= 900;
+        const padVisible = Boolean(AA.VirtualPad && AA.VirtualPad.enabled && this.stateMachine && this.stateMachine.getCurrentStateName() === AA.STATES.FIELD && !this.worldMapOpen);
+        // 縦画面スマホで仮想パッド表示時は下部にパッド空間を確保しつつ横幅いっぱいにフィット
+        const availH = isPortraitMobile && padVisible ? Math.max(200, vh - 190) : vh;
+        const scale = Math.min(1, vw / 960, availH / 600);
+        this.shellScale = Math.max(0.25, scale);
+        shell.style.setProperty('--shell-scale', this.shellScale.toFixed(4));
+      },
 
       /** マイクラ風リアルタイムチャットログへ1行追加（最新6行維持・約5.5秒でフェードアウト） */
       pushChatLog(text, category = 'kill') {
@@ -271,6 +291,8 @@
         } else {
           this.audio.playCancel();
         }
+        if (AA.VirtualPad) AA.VirtualPad.syncVisibility();
+        this.fitViewport();
       },
 
       /** ステージ到達時に転移ポイント（ファストトラベル）を自動登録 */
@@ -286,6 +308,44 @@
         return true;
       },
 
+      /** 第2部（Stage 9以降）突入時のリミッター解除（レベル上限解放＆加算強化上限15.0倍化） */
+      triggerPart2LimitBreak() {
+        if (!this.player.flags) this.player.flags = {};
+        if (this.player.flags.part2_limit_break) return false;
+        this.player.flags.part2_limit_break = true;
+        this.audio.playLevelUp();
+        this.pushChatLog(
+          '🔓 [LIMIT BREAK] 第2部領域に到達！レベル上限および生化学強化リミッターが解除された！',
+          'levelup'
+        );
+        this.toast('🔓 LIMIT BREAK！レベル上限および生化学強化リミッター解除！', 'gold');
+        this.syncHud();
+        this.saveGame(true);
+        return true;
+      },
+
+      /** 死亡（HP 0）時の同一ステージ初期地点リスポーン処理（進行・所持品全維持＋HP/ATP/H結合全快＋pH7.4＋無敵2.8秒） */
+      respawnInCurrentStage() {
+        const p = this.player;
+        const area = AA.WORLD.AREAS[p.areaId] || AA.WORLD.AREAS.CYTOPLASM;
+        const st = AA.DATA.computePlayerStats(p);
+        p.x = area.safeSpawn.x;
+        p.y = area.safeSpawn.y;
+        p.trail = [];
+        p.hp = st.maxHp;
+        p.atp = st.maxAtp;
+        p.hBonds = st.maxHBonds;
+        p.envPh = 7.4;
+        p.invulnTimer = 2.8;
+        this.audio.playRefold();
+        this.syncHud();
+        this.saveGame(true);
+        const msg = `💫 [再フォールディング完了] Stage ${area.stage} の初期地点で再構成された！`;
+        this.pushChatLog(msg, 'levelup');
+        this.toast(`💫 Stage ${area.stage} の初期地点で再構成された！（無敵保護中）`, 'gold');
+        return area;
+      },
+
       /** 解放済みステージへ即座に細胞内ファストトラベルを実行（ボス戦中は不可） */
       warpToStage(areaId) {
         const curState = this.stateMachine && this.stateMachine.getCurrentStateName();
@@ -296,13 +356,17 @@
         const targetArea = AA.WORLD.AREAS[areaId];
         if (!targetArea) return false;
 
+        const stageMeta = AA.WORLD.STAGE_ORDER.find((s) => s.id === areaId);
         const unlocked = Array.isArray(this.player.unlockedStages) ? this.player.unlockedStages : [1];
-        if (!unlocked.includes(targetArea.stage)) {
+        const canAccess = unlocked.includes(targetArea.stage) || Boolean(stageMeta && stageMeta.testWarpable);
+        if (!canAccess) {
           this.audio.playCancel();
           return false;
         }
+        if (!unlocked.includes(targetArea.stage)) {
+          this.registerUnlockedStage(targetArea.stage);
+        }
 
-        const stageMeta = AA.WORLD.STAGE_ORDER.find((s) => s.id === areaId);
         const stageTitle = stageMeta ? stageMeta.name : targetArea.name;
 
         // 全体マップが開いていれば閉じる
@@ -324,6 +388,10 @@
         this.player.y = targetArea.safeSpawn.y;
         this.player.trail = [];
         this.player.envPh = 7.4;
+
+        if (targetArea.stage >= 9 || Boolean(stageMeta && stageMeta.part2)) {
+          this.triggerPart2LimitBreak();
+        }
 
         this.audio.playWarp();
         this.saveGame(true);
@@ -349,16 +417,16 @@
         if (listEl) {
           listEl.innerHTML = AA.WORLD.STAGE_ORDER.map((s) => {
             const isCur = p.areaId === s.id;
-            const isUnlocked = unlocked.includes(s.stage);
+            const isUnlocked = unlocked.includes(s.stage) || Boolean(s.testWarpable);
             const cleared = Boolean(p.flags && p.flags[s.clearFlag]);
             const canWarp = isUnlocked && !isCur;
             const statusText = isCur
               ? '📍 現在地'
               : canWarp
-                ? `${cleared ? '✅ ' : ''}🌀 クリックでワープ`
+                ? `${cleared ? '✅ ' : s.testWarpable && !unlocked.includes(s.stage) ? '🧪 ' : ''}🌀 クリックでワープ`
                 : '🔒 未到達';
             return `
-              <div class="stage-node ${isCur ? 'current' : ''} ${cleared ? 'cleared' : ''} ${canWarp ? 'warpable' : ''} ${!isUnlocked ? 'locked' : ''}" ${canWarp ? `data-warp-area="${s.id}" role="button" tabindex="0"` : ''}>
+              <div class="stage-node ${s.part2 ? 'part2' : ''} ${isCur ? 'current' : ''} ${cleared ? 'cleared' : ''} ${canWarp ? 'warpable' : ''} ${!isUnlocked ? 'locked' : ''}" ${canWarp ? `data-warp-area="${s.id}" role="button" tabindex="0"` : ''}>
                 <div class="stage-node-title" style="color:${isUnlocked ? s.color : '#94a3b8'}">
                   Stage ${s.stage}：${s.name}
                   <span style="float:right;font-size:10px;color:${isCur ? '#6ee7b7' : canWarp ? '#67e8f9' : '#94a3b8'};">${statusText}</span>
@@ -431,6 +499,62 @@
         }
       },
 
+      /** 既存セーブ救済・テスト用：現在のレベル＆ステージ進行度に応じた適正ランクへステータスを再同期（ダウングレード調整） */
+      resyncStatsToStageTier() {
+        const p = this.player;
+        const lv = p.level || 1;
+        const { LEVEL_LOCKS, formatMol, computePlayerStats, evaluateRecipes, canUnlockCoenzyme } = AA.DATA;
+        const prevUnit = AA.DATA.UNIT_NAMES[AA.DATA.getUnitRank(p.hp || 100)];
+        const prevHolo = Boolean(p.flags && p.flags.holo_unlocked) || (p.equippedCoenzymes || []).length > 0;
+
+        // Lv.65未満 または Stage 6未突破 の場合はホロ酵素・補酵素装備を解除して μmol帯（三次構造）以下へダウングレード
+        if (!canUnlockCoenzyme(p)) {
+          if (p.flags) p.flags.holo_unlocked = false;
+          p.equippedCoenzymes = [];
+          if (lv >= LEVEL_LOCKS.FOLDING.level && (p.chain || []).length >= LEVEL_LOCKS.FOLDING.minLen) {
+            p.folded = true;
+          }
+        }
+        if (lv < LEVEL_LOCKS.FOLDING.level) {
+          p.folded = false;
+        }
+        if (lv < LEVEL_LOCKS.SECONDARY.level) {
+          p.secondaryStructure = 'NONE';
+        }
+
+        // 条件から外れたアクティブレシピ枠を整理
+        const eligible = evaluateRecipes(p);
+        p.completedRecipes = eligible;
+        p.activeRecipes = (p.activeRecipes || []).filter((id) => eligible.includes(id)).slice(0, AA.DATA.MAX_ACTIVE_RECIPES);
+
+        const st = computePlayerStats(p);
+        p.hp = st.maxHp;
+        p.atp = st.maxAtp;
+        this._notifiedEvoId = null;
+
+        this.audio.playRefold();
+        this.saveGame(true);
+        this.syncHud();
+
+        const note = prevHolo && !canUnlockCoenzyme(p)
+          ? `🔄 ステータス再同期完了：早期mmol化を解除し ${st.stageName}（${st.unitName}帯 / 最大HP ${formatMol(st.maxHp)}）へ戻しました！`
+          : `🔄 ステータス再同期完了：現在適正 ${st.stageName}（${prevUnit}→${st.unitName}帯 / 最大HP ${formatMol(st.maxHp)}）に調整しました！`;
+        this.toast(note, 'gold');
+        this.pushChatLog(note, 'levelup');
+        return st;
+      },
+
+      /** タイトル画面から既存セーブデータを適正ランクへ再同期する */
+      resyncSavedDataFromTitle() {
+        if (!this.loadGame()) {
+          this.audio.playCancel();
+          this.toast('⚠️ 再同期対象のセーブデータが見つかりません', 'rose');
+          return false;
+        }
+        this.resyncStatsToStageTier();
+        return true;
+      },
+
       hasSaveData() {
         try {
           return Boolean(localStorage.getItem(SAVE_KEY));
@@ -474,10 +598,12 @@
           const loaded = JSON.parse(raw);
           const base = createInitialPlayer();
           // 既存セーブデータとの後方互換マイグレーション（ネストされたオブジェクトも安全補完）
+          const mergedFlags = { ...base.flags, ...(loaded.flags || {}) };
+          const maxLvAllowed = AA.DATA.getMaxLevel({ ...loaded, flags: mergedFlags });
           this.player = {
             ...base,
             ...loaded,
-            level: Number.isFinite(loaded.level) ? Math.max(1, Math.min(AA.DATA.MAX_LEVEL, loaded.level)) : base.level,
+            level: Number.isFinite(loaded.level) ? Math.max(1, Math.min(maxLvAllowed, loaded.level)) : base.level,
             exp: Number.isFinite(loaded.exp) ? Math.max(0, loaded.exp) : base.exp,
             chain: Array.isArray(loaded.chain) && loaded.chain.length > 0 ? loaded.chain : base.chain,
             completedRecipes: Array.isArray(loaded.completedRecipes) ? loaded.completedRecipes : [],
@@ -493,9 +619,9 @@
             materials: { ...(loaded.materials || {}) },
             questItems: { ...base.questItems, ...(loaded.questItems || {}) },
             openedObjects: { ...base.openedObjects, ...(loaded.openedObjects || {}) },
-            flags: { ...base.flags, ...(loaded.flags || {}) },
+            flags: mergedFlags,
             quests: { ...base.quests, ...(loaded.quests || {}) },
-            envPh: Number.isFinite(loaded.envPh) ? Math.max(5.2, Math.min(9.4, loaded.envPh)) : 7.4,
+            envPh: Number.isFinite(loaded.envPh) ? Math.max(5.0, Math.min(9.4, loaded.envPh)) : 7.4,
             fieldAtkBoostTimer: 0,
             trail: [],
             invulnTimer: 0,
@@ -503,34 +629,33 @@
           if (!AA.WORLD.AREAS[this.player.areaId]) {
             this.player.areaId = 'CYTOPLASM';
           }
-          // 既存セーブ互換：現在エリアおよび撃破済みフラグから到達済みステージ（unlockedStages）を安全補完
+          // 既存セーブ互換：現在エリアおよび撃破済みフラグから到達済みステージ（Stage 10+ 拡張対応）を安全補完
           const curArea = AA.WORLD.AREAS[this.player.areaId];
+          const maxStageNum = AA.WORLD.STAGE_ORDER.reduce((mx, s) => Math.max(mx, s.stage || 1), 9);
           const stageSet = new Set([1]);
           if (Array.isArray(loaded.unlockedStages)) {
             for (const s of loaded.unlockedStages) {
               const n = Number(s);
-              if (Number.isInteger(n) && n >= 1 && n <= 8) stageSet.add(n);
+              if (Number.isInteger(n) && n >= 1 && n <= maxStageNum) stageSet.add(n);
             }
           }
           for (let s = 1; s <= (curArea.stage || 1); s++) {
             stageSet.add(s);
           }
-          const flagUnlockMap = [
-            ['ch1_cleared', 2],
-            ['s2_cleared', 3],
-            ['ch2_cleared', 4],
-            ['s4_cleared', 5],
-            ['ch3_cleared', 6],
-            ['s6_cleared', 7],
-            ['s7_cleared', 8],
-          ];
-          for (const [flagKey, unlockedStage] of flagUnlockMap) {
-            if (this.player.flags[flagKey]) stageSet.add(unlockedStage);
+          for (const stageDef of AA.WORLD.STAGE_ORDER) {
+            if (stageDef.clearFlag && this.player.flags[stageDef.clearFlag]) {
+              stageSet.add(Math.min(maxStageNum, stageDef.stage + 1));
+            }
           }
           this.player.unlockedStages = Array.from(stageSet).sort((a, b) => a - b);
 
-          // 既存セーブ互換：既に補酵素装備済みのプレイヤーはホロ酵素化フラグも自動補完
-          if (this.player.equippedCoenzymes.length > 0) {
+          // 第2部リミッター解除フラグの後方互換補完
+          if (AA.DATA.isPart2Unlocked(this.player)) {
+            this.player.flags.part2_limit_break = true;
+          }
+
+          // 既存セーブ互換：Lv.65以上＆Stage 6突破済みかつ補酵素装備済みのプレイヤーのみホロ酵素化フラグを自動補完
+          if (this.player.equippedCoenzymes.length > 0 && AA.DATA.canUnlockCoenzyme(this.player)) {
             this.player.flags.holo_unlocked = true;
           }
           this._notifiedEvoId = null;
@@ -626,14 +751,15 @@
         if (pendingEvo) {
           return `✨ 進化可能！メニュー「構造進化」で${pendingEvo.targetName}を実行しよう！`;
         }
-        if (f.game_cleared) return '🏆 全8ステージ制覇！隠しレシピ・図鑑コンプを楽しもう';
+        if (f.s9_cleared) return '🏆 第2部 Stage 9 制覇！塩基の海で図鑑コンプ・全レシピ極致を目指そう';
+        if (f.game_cleared) return '🧬 第2部開幕！Stage 9『塩基の海』で一本鎖DNA（リアルタイム即死AoE）に挑もう！';
         if (!f.ch1_cleared) return 'Stage 1：Lv.10を目安に合成し『巨大ミスフォールド体』(pmol帯)を倒そう';
         if (!f.s2_cleared) return lv < 15 ? 'Stage 2：解糖系の水路でLv.15にし二次構造(nmol昇格)を解放しよう' : 'Stage 2：中ボス『ホスホフルクト異常体』(推奨Lv.20・nmol帯)を倒そう';
         if (!f.ch2_cleared) return 'Stage 3：粗面小胞体の街道で硫黄Sを集め『熱波スライム』(推奨Lv.32・nmol帯)を倒そう';
         if (!f.s4_cleared) return !this.player.folded ? 'Stage 4：Lv.38でフォールディング(μmol昇格)し『強酸ハイドロラーゼ』(推奨Lv.45)へ挑もう' : 'Stage 4：リソソーム廃墟で『強酸ハイドロラーゼ』(推奨Lv.45・μmol帯)を倒そう';
         if (!f.ch3_cleared) return 'Stage 5：ボス『分解酵素プロテアーゼ』(推奨Lv.58・μmol帯)を倒してヘム鉄を得よう';
-        if (!f.s6_cleared) return 'Stage 6：『活性酸素シトクロム』(推奨Lv.70・μmol帯)を倒し Lv.65でホロ酵素化しよう';
-        if (!f.s7_cleared) return 'Stage 7：ホロ酵素＋補酵素装備(mmol昇格)で『クロマチン変異複合体』(推奨Lv.80)を倒そう';
+        if (!f.s6_cleared) return 'Stage 6：『活性酸素シトクロム』(推奨Lv.70・μmol帯)を撃破し活性ポケット拡張を解禁しよう';
+        if (!f.s7_cleared) return lv < 65 ? 'Stage 7：Lv.65へ育成し活性ポケット拡張（ホロ酵素化→mmol昇格）を実行しよう' : 'Stage 7：活性ポケット拡張＋補酵素装備(mmol昇格)で『クロマチン変異複合体』(推奨Lv.80)を倒そう';
         return 'Stage 8：活性中心の深淵でラスボス『不可逆的阻害剤 Ω』(推奨Lv.90・mmol帯)を撃破せよ！';
       },
 
@@ -641,7 +767,7 @@
         const p = this.player;
         const st = AA.DATA.computePlayerStats(p);
         const area = AA.WORLD.AREAS[p.areaId];
-        const { formatMol, SECONDARY_STRUCTURES, COENZYMES, expForNextLevel, MAX_LEVEL } = AA.DATA;
+        const { formatMol, SECONDARY_STRUCTURES, COENZYMES, expForNextLevel } = AA.DATA;
 
         document.getElementById('hud-player-name').textContent = p.name;
         document.getElementById('hud-level-badge').textContent = `Lv.${p.level || 1}`;
@@ -656,10 +782,11 @@
         document.getElementById('hud-atp-fill').style.width = `${Math.max(0, Math.min(100, (p.atp / st.maxAtp) * 100))}%`;
 
         const lv = p.level || 1;
-        const nextExp = expForNextLevel(lv);
-        const expPct = lv >= MAX_LEVEL ? 100 : Math.min(100, ((p.exp || 0) / Math.max(1, nextExp)) * 100);
+        const maxLv = st.maxLevel;
+        const nextExp = expForNextLevel(lv, p);
+        const expPct = lv >= maxLv ? 100 : Math.min(100, ((p.exp || 0) / Math.max(1, nextExp)) * 100);
         document.getElementById('hud-exp-fill').style.width = `${expPct}%`;
-        document.getElementById('hud-exp-text').textContent = lv >= MAX_LEVEL ? 'MAX' : `${p.exp || 0}/${nextExp}`;
+        document.getElementById('hud-exp-text').textContent = lv >= maxLv ? 'MAX' : `${p.exp || 0}/${nextExp}`;
 
         // 水素結合耐久度（H-Bond）表示（70%未満:-20% / 40%未満:-50%＆レシピ半減）
         const hPill = document.getElementById('hud-hbond-pill');
@@ -723,8 +850,9 @@
         const miniLbl = document.getElementById('minimap-label');
         if (miniLbl) miniLbl.textContent = `Stage ${area.stage}`;
 
-        // 特性チップ（凝集警告・等電点沈殿・レシピ枠も含む）
+        // 特性チップ（凝集警告・等電点沈殿・リミッター解除・レシピ枠も含む）
         const traits = [];
+        if (st.part2LimitBreak) traits.push('🔓LIMIT BREAK');
         if (st.spam.hasSpamPenalty) traits.push('⚠凝集ペナルティ');
         if (st.piInfo.isIsoelectric) traits.push('⚡pI沈殿(DEF+30%)');
         if (p.secondaryStructure !== 'NONE' && AA.DATA.isSecondaryUnlocked(p)) traits.push(SECONDARY_STRUCTURES[p.secondaryStructure].name);
@@ -798,6 +926,8 @@
 
     if (ctx) {
       ctx.applyFieldHudVisibility();
+      if (AA.VirtualPad) AA.VirtualPad.syncVisibility();
+      ctx.fitViewport();
     }
   }
 
@@ -824,6 +954,19 @@
     if (AA.UIFX) {
       AA.UIFX.init(ctx);
     }
+    if (AA.VirtualPad) {
+      AA.VirtualPad.init(ctx);
+    }
+
+    // 縦横リサイズ・回転時の自動スケーリング＆モバイル誤ズーム防止
+    ctx.fitViewport();
+    window.addEventListener('resize', () => ctx.fitViewport());
+    window.addEventListener('orientationchange', () => setTimeout(() => ctx.fitViewport(), 80));
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => ctx.fitViewport());
+    }
+    document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
+    document.addEventListener('gesturechange', (e) => e.preventDefault(), { passive: false });
 
     document.getElementById('hud-restore-pill').onclick = () => {
       if (sm.getCurrentStateName() === AA.STATES.FIELD && ctx.hudHidden) {
@@ -877,14 +1020,15 @@
       `;
       hotTooltip.classList.remove('hidden');
 
-      // スロットのすぐ上に配置し、右端・左端で見切れないよう自動補正
+      // スロットのすぐ上に配置し、右端・左端で見切れないよう自動補正（スケーリング座標対応）
+      const scale = ctx.shellScale || 1;
       const shellRect = gameShell.getBoundingClientRect();
       const slotRect = btn.getBoundingClientRect();
       const ttW = hotTooltip.offsetWidth || 276;
       const ttH = hotTooltip.offsetHeight || 86;
-      const slotCenterX = slotRect.left - shellRect.left + slotRect.width / 2;
-      const left = Math.max(8, Math.min(shellRect.width - ttW - 8, slotCenterX - ttW / 2));
-      const top = Math.max(8, slotRect.top - shellRect.top - ttH - 8);
+      const slotCenterX = (slotRect.left - shellRect.left + slotRect.width / 2) / scale;
+      const left = Math.max(8, Math.min(960 - ttW - 8, slotCenterX - ttW / 2));
+      const top = Math.max(8, (slotRect.top - shellRect.top) / scale - ttH - 8);
       hotTooltip.style.left = `${Math.round(left)}px`;
       hotTooltip.style.top = `${Math.round(top)}px`;
     };
@@ -910,6 +1054,10 @@
     // ボタンイベント結線
     document.getElementById('btn-new-game').onclick = () => ctx.startNewGame();
     document.getElementById('btn-continue-game').onclick = () => ctx.continueGame();
+    const resyncTitleBtn = document.getElementById('btn-resync-save-title');
+    if (resyncTitleBtn) {
+      resyncTitleBtn.onclick = () => ctx.resyncSavedDataFromTitle();
+    }
     document.getElementById('btn-how-to-play').onclick = () => {
       ctx.audio.playConfirm();
       document.getElementById('title-howto-panel').classList.toggle('hidden');

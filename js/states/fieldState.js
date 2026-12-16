@@ -16,6 +16,10 @@
       this.hitstopTimer = 0;
       this.shakeTimer = 0;
       this.damageFlash = 0;
+      this.dashBurstTimer = 0;
+      this.dashBurstCooldown = 0;
+      this.fieldSkillCooldown = 0;
+      this.shiftPrevHeld = false;
 
       const needRespawn =
         payload.introDialogue ||
@@ -28,12 +32,18 @@
         this.floatingTexts = [];
         this.particles = [];
         this.drops = [];
+        this.emergencyRefoldUsed = false;
         this.clearCombatEffects();
         this.spawnMobsForArea(ctx);
       } else {
         this.projectiles = this.projectiles || [];
         this.enemySlashes = this.enemySlashes || [];
         this.hazardZones = this.hazardZones || [];
+      }
+
+      const curArea = AA.WORLD.AREAS[ctx.player.areaId];
+      if (curArea && curArea.stage >= 9) {
+        ctx.triggerPart2LimitBreak();
       }
 
       if (payload.introDialogue) {
@@ -50,12 +60,20 @@
         this.spawnWarpBurst(ctx.player.x, ctx.player.y);
       }
 
+      if (payload.respawnedStage) {
+        ctx.player.invulnTimer = 2.8;
+        this.spawnWarpBurst(ctx.player.x, ctx.player.y);
+        ctx.pushChatLog(`💫 [再フォールディング完了] Stage ${payload.respawnedStage} の初期地点で再構成された！`, 'levelup');
+      }
+
       if (payload.victoryEnding) {
+        ctx.registerUnlockedStage(9);
+        ctx.triggerPart2LimitBreak();
         this.openDialogue(ctx, 'ホロ酵素の賢者', '細胞守護者', [
           '見事じゃ！！最終アンチアビリティ『不可逆的阻害剤 Ω』を完全に中和したか！',
           'たった1個のメチオニン（100 pmol）から始まり、アミノ酸を繋ぎ、二次構造・フォールディング・補酵素を経て、ついに mmol 級の真のホロ酵素へと至ったのじゃな！',
-          '🎉 ゲームクリアおめでとう！この後も自由に全エリアを探索し、図鑑コンプリートや究極のポリペプチド合成を楽しめるぞ！',
-        ], ['coenzyme_holo', 'competitive_inhibition']);
+          '🎉 第1部クリアおめでとう！東のゲート（およびワープ一覧）から【第2部（本番編）Stage 9：塩基の海（ヌクレオチド・プール）】が解放されたぞ！核酸塩基の群れとリアルタイム即死AoEに挑むのじゃ！',
+        ], ['coenzyme_holo', 'competitive_inhibition', 'nucleotide_sea']);
       }
 
       ctx.syncHud();
@@ -76,11 +94,17 @@
       this.enemySlashes = [];
       this.enemyBeams = [];
       this.delayedAoes = [];
+      this.lethalAoes = [];
+      this.lethalExplosions = [];
       this.hazardZones = [];
       this.phLeakRipples = [];
       this.hitstopTimer = 0;
       this.shakeTimer = 0;
       this.damageFlash = 0;
+      this.dashBurstTimer = 0;
+      this.dashBurstCooldown = 0;
+      this.fieldSkillCooldown = 0;
+      this.shiftPrevHeld = false;
       this.phSlipTimer = 0;
       this.heatTickTimer = 0;
     },
@@ -136,6 +160,7 @@
       this.spawnedAreaId = ctx.player.areaId;
       this.mobs = [];
       this.drops = [];
+      this.emergencyRefoldUsed = false;
       this.clearCombatEffects();
       if (!area || !area.mobTemplates || area.mobTemplates.length === 0) return;
 
@@ -177,8 +202,41 @@
           activePattern: tpl.attackPatterns ? tpl.attackPatterns[0] : (tpl.aiType || 'melee'),
           patternIdx: 0,
           chargeStage: 0,
-          attackCooldown: 0.8 + Math.random() * 1.1,
+          attackCooldown: 0.7 + Math.random() * 0.9,
           aimAngle: 0,
+          chargeVx: 0,
+          chargeVy: 0,
+        });
+      }
+
+      // 第2部：リアルタイム・フィールドボス（Stage 9 一本鎖DNA 等）
+      if (area.fieldBossTemplate) {
+        const fb = area.fieldBossTemplate;
+        this.mobs.push({
+          id: `field_boss_${area.id}`,
+          ...fb,
+          maxHp: fb.hp,
+          hp: fb.hp,
+          x: fb.spawnX,
+          y: fb.spawnY,
+          homeX: fb.spawnX,
+          homeY: fb.spawnY,
+          vx: 0,
+          vy: 0,
+          wanderTimer: 0.8,
+          hitFlash: 0,
+          knockX: 0,
+          knockY: 0,
+          respawnTimer: 0,
+          alive: true,
+          aiState: 'idle',
+          aiTimer: 0,
+          aiMaxTimer: 0.6,
+          activePattern: fb.attackPatterns ? fb.attackPatterns[0] : 'lethal_aoe_circle',
+          patternIdx: 0,
+          chargeStage: 0,
+          attackCooldown: 1.6,
+          aimAngle: Math.PI,
           chargeVx: 0,
           chargeVy: 0,
         });
@@ -311,7 +369,7 @@
         }
       }
 
-      // 移動入力
+      // 移動入力（キーボード WASD/矢印 ＋ モバイル仮想アナログスティック両対応）
       let mx = 0;
       let my = 0;
       if (this.keys.ArrowUp || this.keys.KeyW) my -= 1;
@@ -319,7 +377,14 @@
       if (this.keys.ArrowLeft || this.keys.KeyA) mx -= 1;
       if (this.keys.ArrowRight || this.keys.KeyD) mx += 1;
 
-      const isMoving = mx !== 0 || my !== 0;
+      const vpad = AA.VirtualPad;
+      if (vpad && vpad.enabled && (vpad.moveX !== 0 || vpad.moveY !== 0)) {
+        mx += vpad.moveX;
+        my += vpad.moveY;
+      }
+
+      const rawMag = Math.hypot(mx, my);
+      const isMoving = rawMag > 0.05;
       let speed = stats.moveSpeed;
       // 環境床 8: 高粘度・ATP消費フィールド（移動速度×0.68＋移動中ATP消費・pH異常時1.5倍）
       if (curTile === 8) {
@@ -327,12 +392,46 @@
         if (isMoving) player.atp = Math.max(0, player.atp - 4.5 * stats.phStatus.atpCostMult * dt);
       }
 
-      // Shift ダッシュ（ATP 微消費、pH異常時は消費増加）
-      const dashing = (this.keys.ShiftLeft || this.keys.ShiftRight) && isMoving && player.atp > 1;
-      if (dashing) {
-        speed *= 1.55;
-        player.atp = Math.max(0, player.atp - 9.5 * stats.phStatus.atpCostMult * dt);
-        if (Math.random() < 0.45) {
+      // クールダウン更新
+      if (this.dashBurstTimer > 0) this.dashBurstTimer = Math.max(0, this.dashBurstTimer - dt);
+      if (this.dashBurstCooldown > 0) this.dashBurstCooldown = Math.max(0, this.dashBurstCooldown - dt);
+      if (this.fieldSkillCooldown > 0) this.fieldSkillCooldown = Math.max(0, this.fieldSkillCooldown - dt);
+
+      // 回避ダッシュ入力（PC Shift / スマホ仮想ダッシュボタン両対応＋初動回避ステップでAoE回避性向上）
+      const shiftHeld = Boolean(this.keys.ShiftLeft || this.keys.ShiftRight);
+      const shiftJustPressed = shiftHeld && !this.shiftPrevHeld;
+      this.shiftPrevHeld = shiftHeld;
+      const vpadDashHeld = Boolean(vpad && vpad.enabled && vpad.dashHeld);
+      const vpadDashJustPressed = Boolean(vpad && vpad.enabled && vpad.consumeDashJustPressed());
+
+      if ((shiftJustPressed || vpadDashJustPressed) && this.dashBurstCooldown <= 0 && player.atp >= 4) {
+        this.dashBurstTimer = 0.2;
+        this.dashBurstCooldown = 0.48;
+        player.atp = Math.max(0, player.atp - 4 * stats.phStatus.atpCostMult);
+        ctx.audio.playAttack();
+        for (let k = 0; k < 6; k++) {
+          const a = player.facingAngle + Math.PI + (Math.random() - 0.5) * 1.1;
+          this.particles.push({
+            x: player.x,
+            y: player.y,
+            vx: Math.cos(a) * (75 + Math.random() * 55),
+            vy: Math.sin(a) * (75 + Math.random() * 55),
+            life: 0.24,
+            maxLife: 0.24,
+            r: 3.6,
+            color: '#00f5d4',
+          });
+        }
+      }
+
+      const dashBurstActive = this.dashBurstTimer > 0;
+      const dashing = (shiftHeld || vpadDashHeld) && isMoving && player.atp > 1;
+      if (dashBurstActive) {
+        speed *= 2.25;
+      } else if (dashing) {
+        speed *= 1.58;
+        player.atp = Math.max(0, player.atp - 9.0 * stats.phStatus.atpCostMult * dt);
+        if (Math.random() < 0.48) {
           this.particles.push({
             x: player.x,
             y: player.y,
@@ -346,11 +445,17 @@
         }
       }
 
-      if (isMoving) {
-        const norm = Math.hypot(mx, my);
-        mx /= norm;
-        my /= norm;
-        player.facingAngle = Math.atan2(my, mx);
+      if (isMoving || dashBurstActive) {
+        if (isMoving) {
+          const effMag = Math.min(1, rawMag);
+          mx = (mx / rawMag) * effMag;
+          my = (my / rawMag) * effMag;
+          player.facingAngle = Math.atan2(my, mx);
+        } else {
+          // 立ち止まり状態で回避ダッシュを押した瞬間は向いている方向へステップ回避
+          mx = Math.cos(player.facingAngle);
+          my = Math.sin(player.facingAngle);
+        }
 
         const nextX = player.x + mx * speed * dt;
         const nextY = player.y + my * speed * dt;
@@ -372,6 +477,11 @@
         ) {
           player.y = nextY;
         }
+      }
+
+      // 仮想パッドのコンテキスト表記（スキル／調べる／つぎへ・回避クールダウン）同期
+      if (vpad && vpad.enabled) {
+        vpad.updateContextHints(this.hasNearbyInteractable(ctx), Boolean(this.dialogue), this.dashBurstCooldown > 0);
       }
 
       // リボンモデルの追従物理更新
@@ -429,6 +539,112 @@
       ctx.audio.playAttack();
     },
 
+    /** フィールドスキル（Qキー / 仮想パッド「スキル」）：ATP 10 消費の360°リボン共鳴波＋敵弾消去 */
+    triggerFieldSkill(ctx) {
+      if (this.dialogue || (this.fieldSkillCooldown || 0) > 0) return;
+      const player = ctx.player;
+      const stats = AA.DATA.computePlayerStats(player);
+      const cost = Math.round(10 * stats.phStatus.atpCostMult);
+      if (player.atp < cost) {
+        ctx.audio.playCancel();
+        this.floatingTexts.push({
+          x: player.x,
+          y: player.y - 26,
+          text: `ATP不足 (${cost}必要)`,
+          color: '#fb7185',
+          life: 0.75,
+        });
+        return;
+      }
+
+      player.atp -= cost;
+      this.fieldSkillCooldown = 1.5;
+      const radius = stats.attackReach + 62;
+
+      if (!this.phLeakRipples) this.phLeakRipples = [];
+      this.phLeakRipples.push(
+        { x: player.x, y: player.y, radius: 12, maxRadius: radius, color: '#00f5d4', life: 0.44, maxLife: 0.44 },
+        { x: player.x, y: player.y, radius: 16, maxRadius: radius * 0.85, color: '#a78bfa', life: 0.36, maxLife: 0.36 }
+      );
+      for (let k = 0; k < 16; k++) {
+        const a = (Math.PI * 2 * k) / 16;
+        this.particles.push({
+          x: player.x + Math.cos(a) * 14,
+          y: player.y + Math.sin(a) * 14,
+          vx: Math.cos(a) * 165,
+          vy: Math.sin(a) * 165,
+          life: 0.32,
+          maxLife: 0.32,
+          r: 3.4,
+          color: k % 2 === 0 ? '#00f5d4' : '#c084fc',
+        });
+      }
+      ctx.audio.playRefold();
+
+      // 周囲の敵弾を一括消去
+      let deflected = 0;
+      for (let i = (this.projectiles || []).length - 1; i >= 0; i--) {
+        const proj = this.projectiles[i];
+        if (!proj.deflectable) continue;
+        if (Math.hypot(proj.x - player.x, proj.y - player.y) <= radius + proj.radius) {
+          this.projectiles.splice(i, 1);
+          deflected++;
+        }
+      }
+      if (deflected > 0) {
+        ctx.audio.playDeflect();
+        this.floatingTexts.push({
+          x: player.x,
+          y: player.y - 36,
+          text: `✨ 共鳴消去 ×${deflected}!`,
+          color: '#67e8f9',
+          life: 0.85,
+        });
+      }
+
+      // 範囲内の敵へ1.35倍の共鳴波ダメージ（既存撃破ロジックと連携）
+      this.attack.active = true;
+      this.attack.duration = 0.14;
+      this.attack.timer = 0.14;
+      this.attack.angle = player.facingAngle;
+      this.attack.reach = radius;
+      this.attack.hitIds = new Set();
+
+      const prevBoost = player.fieldAtkBoostTimer;
+      player.fieldAtkBoostTimer = Math.max(prevBoost, 0.25);
+      // 360度全方向へ届くよう一時的に全周チェック
+      for (const mob of this.mobs || []) {
+        if (!mob.alive) continue;
+        const dist = Math.hypot(mob.x - player.x, mob.y - player.y);
+        if (dist <= radius + (mob.isFieldBoss ? 36 : 14)) {
+          this.attack.angle = Math.atan2(mob.y - player.y, mob.x - player.x);
+          this.checkMeleeHits(ctx, stats);
+        }
+      }
+      player.fieldAtkBoostTimer = prevBoost;
+    },
+
+    /** プレイヤー周囲に話しかけ可能なNPC・宝箱・ボスがいるかを判定（仮想パッド用） */
+    hasNearbyInteractable(ctx) {
+      const player = ctx.player;
+      const area = AA.WORLD.AREAS[player.areaId];
+      if (!area) return false;
+      for (const npc of area.npcs || []) {
+        if (npc.id === 'lost_glu_npc' && player.quests.lost_glu === 'completed') continue;
+        if (Math.hypot(player.x - npc.x, player.y - npc.y) < 70) return true;
+      }
+      for (const obj of area.objects || []) {
+        if (!player.openedObjects[obj.id] && Math.hypot(player.x - obj.x, player.y - obj.y) < 64) return true;
+      }
+      if (area.bossTrigger) {
+        const boss = AA.DATA.BOSSES[area.bossTrigger.bossId];
+        if (boss && !player.flags[boss.rewards.unlockFlag] && Math.hypot(player.x - area.bossTrigger.x, player.y - area.bossTrigger.y) < 88) {
+          return true;
+        }
+      }
+      return false;
+    },
+
     checkMeleeHits(ctx, stats) {
       const player = ctx.player;
 
@@ -470,38 +686,41 @@
         }
       }
 
-      // 2. 雑魚敵へのヒット判定
+      // 2. 雑魚敵・フィールドボスへのヒット判定
       for (const mob of this.mobs) {
         if (!mob.alive || this.attack.hitIds.has(mob.id)) continue;
         const dx = mob.x - player.x;
         const dy = mob.y - player.y;
         const dist = Math.hypot(dx, dy);
-        if (dist > this.attack.reach + 16) continue;
+        const hitPad = mob.isFieldBoss ? 40 : 16;
+        if (dist > this.attack.reach + hitPad) continue;
 
         const angToMob = Math.atan2(dy, dx);
         let diff = angToMob - this.attack.angle;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
 
-        if (Math.abs(diff) <= 1.25 || dist < 24) {
+        if (Math.abs(diff) <= 1.25 || dist < (mob.isFieldBoss ? 44 : 24)) {
           this.attack.hitIds.add(mob.id);
           const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, mob.maxHp);
           const isCrit = Math.random() < stats.critBonus;
           const boostMult = player.fieldAtkBoostTimer > 0 ? 1.3 : 1.0;
           let rawDmg = stats.atk * boostMult * (0.9 + Math.random() * 0.22) * (isCrit ? 1.45 : 1.0);
+          // 敵DEFによる防御軽減（同格撃破 5〜7発 基準）
+          rawDmg = Math.max(stats.atk * 0.45, rawDmg - (mob.def || 0) * 0.35);
           rawDmg *= scaleMod.dmgOutMult;
           const dmg = Math.max(1, Math.round(rawDmg));
           mob.hp -= dmg;
           mob.hitFlash = 0.16;
           const kDist = dist || 1;
-          const knockScale = scaleMod.isWalled ? 70 : 240;
+          const knockScale = mob.isFieldBoss ? 45 : scaleMod.isWalled ? 70 : 210;
           mob.knockX = (dx / kDist) * knockScale;
           mob.knockY = (dy / kDist) * knockScale;
           ctx.audio.playHit();
 
           this.floatingTexts.push({
             x: mob.x,
-            y: mob.y - 18,
+            y: mob.y - (mob.isFieldBoss ? 34 : 18),
             text: scaleMod.isWalled
               ? `🧱 単位の壁! ${AA.DATA.formatMol(dmg)}`
               : `${isCrit ? '★' : ''}${AA.DATA.formatMol(dmg)}`,
@@ -536,24 +755,65 @@
 
           if (mob.hp <= 0) {
             mob.alive = false;
-            mob.respawnTimer = 11.0;
+            mob.respawnTimer = mob.isFieldBoss ? 35.0 : 11.0;
             this.spawnMobDrops(mob);
             this.tryTriggerMalignantLeak(ctx, mob);
-            player.atp = Math.min(stats.maxAtp, player.atp + 5);
+            player.atp = Math.min(stats.maxAtp, player.atp + (mob.isFieldBoss ? 25 : 5));
 
-            // レベル差EXP制限（|プレイヤーLv - 敵Lv| >= 10 で EXP = 0）
-            const expRes = AA.DATA.computeExpGain(player.level, mob.level || 1, mob.exp || 20);
+            // 第2部：塩基エネミー撃破時、近くの相補塩基（A-T / A-U / G-C）へ連鎖崩壊ダメージ！
+            if (mob.baseCode && Array.isArray(mob.basePair)) {
+              for (const other of this.mobs) {
+                if (!other.alive || other.id === mob.id || !other.baseCode) continue;
+                if (!mob.basePair.includes(other.baseCode)) continue;
+                const pd = Math.hypot(other.x - mob.x, other.y - mob.y);
+                if (pd <= 195) {
+                  const chainDmg = Math.max(1, Math.round(other.maxHp * 0.3));
+                  other.hp = Math.max(1, other.hp - chainDmg);
+                  other.hitFlash = 0.25;
+                  other.knockX = ((other.x - mob.x) / (pd || 1)) * 180;
+                  other.knockY = ((other.y - mob.y) / (pd || 1)) * 180;
+                  this.floatingTexts.push({
+                    x: other.x,
+                    y: other.y - 26,
+                    text: `⚡相補崩壊(${mob.baseCode}-${other.baseCode}) -${AA.DATA.formatMol(chainDmg)}`,
+                    color: '#67e8f9',
+                    life: 1.0,
+                  });
+                }
+              }
+            }
+
+            if (mob.isFieldBoss) {
+              if (mob.bossFlag) player.flags[mob.bossFlag] = true;
+              if (!player.rares.includes('核酸の鍵')) player.rares.push('核酸の鍵');
+              ctx.unlockGlossary('nucleotide_sea');
+              ctx.audio.playLevelUp();
+              ctx.toast(`🏆 第2部リアルタイムボス撃破：${mob.name}！`, 'gold');
+              ctx.pushChatLog(`🏆 [第2部ボス撃破] ${mob.name} を完全分解！『核酸の鍵』を獲得した！`, 'levelup');
+              ctx.saveGame(true);
+            }
+
+            // レベル差による経験値減衰・ボーナス計算（+8Lv格下でEXP 0、素材ドロップは継続）
+            const expRes = AA.DATA.computeExpGain(player.level, mob.level || 1, mob.exp || 20, player);
             if (expRes.exp > 0) {
               const lvUps = AA.DATA.grantExp(player, expRes.exp);
+              const multTag =
+                expRes.reason === 'BONUS_UNDER'
+                  ? ` (格上+${Math.round((expRes.mult - 1) * 100)}%)`
+                  : expRes.reason === 'DECAY_50'
+                    ? ' (減衰50%)'
+                    : expRes.reason === 'DECAY_15'
+                      ? ' (減衰15%)'
+                      : '';
               this.floatingTexts.push({
                 x: mob.x,
                 y: mob.y - 34,
-                text: `+${expRes.exp} EXP`,
-                color: '#a7f3d0',
+                text: `+${expRes.exp} EXP${multTag}`,
+                color: expRes.reason === 'BONUS_UNDER' ? '#fde047' : expRes.mult < 1 ? '#cbd5e1' : '#a7f3d0',
                 life: 0.95,
               });
               ctx.pushChatLog(
-                `⚔️ [討伐] ${mob.name} (Lv.${mob.level}) を分解した！ (+${expRes.exp} EXP)`,
+                `⚔️ [討伐] ${mob.name} (Lv.${mob.level}) を分解した！ (+${expRes.exp} EXP${multTag})`,
                 'kill'
               );
               if (lvUps > 0) {
@@ -566,21 +826,33 @@
                   'levelup'
                 );
               }
-              ctx.setFieldLog(`${mob.name}(Lv.${mob.level})を分解！ +${expRes.exp} EXP`);
-            } else {
-              const reasonText = expRes.reason === 'MAX_LEVEL' ? 'Lv MAX' : 'Lv差10+でEXP 0';
+              ctx.setFieldLog(`${mob.name}(Lv.${mob.level})を分解！ +${expRes.exp} EXP${multTag}`);
+            } else if (expRes.reason === 'LEVEL_GAP') {
               this.floatingTexts.push({
                 x: mob.x,
                 y: mob.y - 34,
-                text: `EXP 0 (${reasonText})`,
+                text: 'EXP 0 (格下)',
                 color: '#94a3b8',
                 life: 0.95,
               });
               ctx.pushChatLog(
-                `⚔️ [討伐] ${mob.name} (Lv.${mob.level}) を分解した！ (${reasonText})`,
+                '⚪ [EXP 0] 格下のため経験値を得られない（より高難度の領域へ進もう）',
+                'info'
+              );
+              ctx.setFieldLog(`${mob.name}(Lv.${mob.level})を分解！（格下のためEXP 0・ドロップ回収可能）`);
+            } else {
+              this.floatingTexts.push({
+                x: mob.x,
+                y: mob.y - 34,
+                text: 'EXP 0 (Lv MAX)',
+                color: '#94a3b8',
+                life: 0.95,
+              });
+              ctx.pushChatLog(
+                `⚔️ [討伐] ${mob.name} (Lv.${mob.level}) を分解した！ (Lv MAX)`,
                 'kill'
               );
-              ctx.setFieldLog(`${mob.name}(Lv.${mob.level})を分解！（${reasonText}）`);
+              ctx.setFieldLog(`${mob.name}(Lv.${mob.level})を分解！（Lv MAX）`);
             }
           }
         }
@@ -677,8 +949,8 @@
       }
       const dmg = Math.max(1, Math.round(rawIn * scaleMod.dmgInMult * fieldLvGap.dmgInMult));
 
-      player.hp = Math.max(1, player.hp - dmg);
-      player.invulnTimer = 0.95;
+      player.hp = Math.max(0, player.hp - dmg);
+      player.invulnTimer = 0.9;
       this.hitstopTimer = 0.08;
       this.shakeTimer = 0.24;
       this.damageFlash = 0.22;
@@ -730,18 +1002,236 @@
         });
       }
 
-      if (player.hp <= 1) {
-        player.areaId = 'CYTOPLASM';
-        player.x = 7.5 * AA.WORLD.TILE;
-        player.y = 11.5 * AA.WORLD.TILE;
-        player.hp = stats.maxHp;
-        player.atp = stats.maxAtp;
-        player.trail = [];
-        this.spawnMobsForArea(ctx);
-        ctx.toast('HPが限界に！ATPの精霊の力で細胞質の村へ帰還した！', 'rose');
+      if (player.hp <= 0) {
+        this.clearCombatEffects();
+        ctx.respawnInCurrentStage();
+        this.spawnWarpBurst(player.x, player.y);
         return true;
       }
       return false;
+    },
+
+    /** 第2部：即死級／確定即死「範囲予兆（AoE）」被弾処理（フィールドボス赤AoEはDEF無視で確定即死＋緊急リフォールディング拡張フック対応） */
+    applyLethalAoeHit(ctx, aoe, stats) {
+      const player = ctx.player;
+      // 確定即死AoEは通常被弾の無敵(0.9s)を貫通（リスポーン直後・緊急リフォールディング直後の1.1s超のみ保護）
+      if (aoe.isInstantKill) {
+        if (player.invulnTimer > 1.1) return false;
+      } else if (player.invulnTimer > 0) {
+        return false;
+      }
+
+      this.hitstopTimer = aoe.isInstantKill ? 0.18 : 0.14;
+      this.shakeTimer = aoe.isInstantKill ? 0.62 : 0.5;
+      this.damageFlash = aoe.isInstantKill ? 0.52 : 0.42;
+
+      if (aoe.isInstantKill) {
+        // 将来拡張フック：「緊急リフォールディング」所持／準備中なら1度だけ HP 1 で耐える
+        const hasEmergencyRefold = Boolean(
+          (player.flags && player.flags.emergency_refold_ready) ||
+          (Array.isArray(player.rares) && player.rares.includes('緊急リフォールディング') && !this.emergencyRefoldUsed)
+        );
+        if (hasEmergencyRefold) {
+          this.emergencyRefoldUsed = true;
+          if (player.flags) player.flags.emergency_refold_ready = false;
+          player.hp = 1;
+          player.invulnTimer = 1.6;
+          ctx.audio.playRefold();
+          this.floatingTexts.push({
+            x: player.x,
+            y: player.y - 34,
+            text: '✨ 緊急リフォールディング! HP 1耐え!',
+            color: '#6ee7b7',
+            life: 1.4,
+          });
+          ctx.pushChatLog('✨ [緊急リフォールディング] 確定即死攻撃を HP 1 で食いしばった！', 'levelup');
+          ctx.syncHud();
+          return false;
+        }
+
+        // DEF・現在HP・軽減バフをすべて無視して確定即死（HP = 0）
+        player.hp = 0;
+        ctx.audio.playDenature();
+        this.floatingTexts.push({
+          x: player.x,
+          y: player.y - 32,
+          text: '☠ 確定即死! (HP 0)',
+          color: '#ef4444',
+          life: 1.35,
+        });
+        ctx.pushChatLog(`☠️ [確定即死] ${aoe.title} により構造が完全切断された！`, 'warn');
+        this.clearCombatEffects();
+        ctx.respawnInCurrentStage();
+        this.spawnWarpBurst(player.x, player.y);
+        return true;
+      }
+
+      const boostReduce = player.fieldAtkBoostTimer > 0 ? 0.85 : 1.0;
+      const dmg = Math.max(1, Math.round(stats.maxHp * (aoe.damageRatio || 0.92) * boostReduce));
+      player.hp = Math.max(0, player.hp - dmg);
+      player.invulnTimer = 1.0;
+      ctx.audio.playDenature();
+
+      if (stats.currentHBonds > 0) {
+        const lost = Math.min(stats.currentHBonds, 2);
+        player.hBonds = Math.max(0, stats.currentHBonds - lost);
+      }
+
+      this.floatingTexts.push({
+        x: player.x,
+        y: player.y - 30,
+        text: `☠ ${aoe.label || '即死級AoE'}! -${AA.DATA.formatMol(dmg)}`,
+        color: '#ef4444',
+        life: 1.25,
+      });
+      ctx.pushChatLog(`☠️ [即死級AoE被弾] ${aoe.title} を回避できず ${AA.DATA.formatMol(dmg)} の致命ダメージ！`, 'warn');
+
+      if (player.hp <= 0) {
+        this.clearCombatEffects();
+        ctx.respawnInCurrentStage();
+        this.spawnWarpBurst(player.x, player.y);
+        return true;
+      }
+      return false;
+    },
+
+    /** 座標(px, py)が即死AoEの範囲内かどうかを判定 */
+    isPointInsideLethalAoe(aoe, px, py) {
+      if (aoe.shape === 'circle') {
+        return Math.hypot(px - aoe.x, py - aoe.y) <= aoe.radius;
+      }
+      if (aoe.shape === 'laser') {
+        const bx2 = aoe.x + Math.cos(aoe.angle) * aoe.length;
+        const by2 = aoe.y + Math.sin(aoe.angle) * aoe.length;
+        return this.distPointToSegment(px, py, aoe.x, aoe.y, bx2, by2) <= aoe.halfWidth + 4;
+      }
+      if (aoe.shape === 'donut') {
+        const d = Math.hypot(px - aoe.x, py - aoe.y);
+        return d >= aoe.innerRadius && d <= aoe.outerRadius;
+      }
+      if (aoe.shape === 'grid') {
+        const dx = px - aoe.x;
+        const dy = py - aoe.y;
+        if (Math.abs(dx) <= aoe.extent && Math.abs(dy) <= aoe.extent) {
+          const offsets = [-aoe.spacing, 0, aoe.spacing];
+          return offsets.some((o) => Math.abs(dx - o) <= aoe.halfWidth || Math.abs(dy - o) <= aoe.halfWidth);
+        }
+      }
+      return false;
+    },
+
+    /** 即死AoEの外縁までの最短距離（px）を算出（JUST DODGE 判定用） */
+    getLethalAoeClearance(aoe, px, py) {
+      if (aoe.shape === 'circle') {
+        return Math.max(0, Math.hypot(px - aoe.x, py - aoe.y) - aoe.radius);
+      }
+      if (aoe.shape === 'laser') {
+        const bx2 = aoe.x + Math.cos(aoe.angle) * aoe.length;
+        const by2 = aoe.y + Math.sin(aoe.angle) * aoe.length;
+        return Math.max(0, this.distPointToSegment(px, py, aoe.x, aoe.y, bx2, by2) - (aoe.halfWidth + 4));
+      }
+      if (aoe.shape === 'donut') {
+        const d = Math.hypot(px - aoe.x, py - aoe.y);
+        if (d < aoe.innerRadius) return aoe.innerRadius - d;
+        return Math.max(0, d - aoe.outerRadius);
+      }
+      if (aoe.shape === 'grid') {
+        const dx = px - aoe.x;
+        const dy = py - aoe.y;
+        const offsets = [-aoe.spacing, 0, aoe.spacing];
+        let minClear = 9999;
+        for (const o of offsets) {
+          const cx = Math.abs(dx - o) - aoe.halfWidth;
+          const cy = Math.abs(dy - o) - aoe.halfWidth;
+          if (Math.abs(dy) <= aoe.extent + 45) minClear = Math.min(minClear, Math.max(0, cx));
+          if (Math.abs(dx) <= aoe.extent + 45) minClear = Math.min(minClear, Math.max(0, cy));
+        }
+        return minClear;
+      }
+      return 9999;
+    },
+
+    /** 第2部：赤い警告エリア＋カウントダウンゲージ（2.5秒〜3.5秒）の即死級／確定即死AoEを生成 */
+    spawnLethalAoe(ctx, mob, shape, aimAngle) {
+      if (!this.lethalAoes) this.lethalAoes = [];
+      // 画面上の同時即死AoEは最大3個までに制限して回避の公正さを保つ
+      if (this.lethalAoes.length >= 3) return;
+      const p = ctx.player;
+      const isBoss = Boolean(mob.isFieldBoss);
+      const damageRatio = isBoss ? 1.0 : 0.92;
+
+      let entry = null;
+      if (shape === 'circle') {
+        entry = {
+          shape: 'circle',
+          x: p.x,
+          y: p.y,
+          radius: isBoss ? 98 : 82,
+          timer: isBoss ? 2.6 : 2.7,
+          maxTimer: isBoss ? 2.6 : 2.7,
+          damageRatio,
+          isInstantKill: isBoss,
+          playerWasInside: false,
+          warnedFinal: false,
+          title: '高エネルギー紫外線（UV照射）',
+          label: isBoss ? '確定即死UV' : '紫外線即死',
+        };
+      } else if (shape === 'laser') {
+        entry = {
+          shape: 'laser',
+          x: mob.x,
+          y: mob.y,
+          angle: aimAngle,
+          length: 440,
+          halfWidth: isBoss ? 30 : 24,
+          timer: 2.8,
+          maxTimer: 2.8,
+          damageRatio,
+          isInstantKill: isBoss,
+          playerWasInside: false,
+          warnedFinal: false,
+          title: '制限切断ビーム（Restriction Cleavage）',
+          label: isBoss ? '確定即死切断' : '制限切断',
+        };
+      } else if (shape === 'donut') {
+        entry = {
+          shape: 'donut',
+          x: isBoss ? mob.x : p.x,
+          y: isBoss ? mob.y : p.y,
+          innerRadius: 58,
+          outerRadius: isBoss ? 175 : 148,
+          timer: 3.0,
+          maxTimer: 3.0,
+          damageRatio,
+          isInstantKill: isBoss,
+          playerWasInside: false,
+          warnedFinal: false,
+          title: '相補共鳴リング（内側SAFE）',
+          label: isBoss ? '確定即死リング' : '共鳴崩壊',
+        };
+      } else if (shape === 'grid') {
+        entry = {
+          shape: 'grid',
+          x: p.x,
+          y: p.y,
+          extent: 210,
+          spacing: 112,
+          halfWidth: 20,
+          timer: 3.4,
+          maxTimer: 3.4,
+          damageRatio,
+          isInstantKill: isBoss,
+          playerWasInside: false,
+          warnedFinal: false,
+          title: 'インターカレーション格子',
+          label: isBoss ? '確定即死格子' : 'インターカレーション',
+        };
+      }
+      if (!entry) return;
+      this.lethalAoes.push(entry);
+      ctx.audio.playAoeWarning();
+      const lethalTag = isBoss ? '【確定即死（DEF無視）】' : '【即死級】';
+      ctx.setFieldLog(`☢ 警告${lethalTag}${entry.title}：${entry.maxTimer.toFixed(1)}秒後に着弾！赤い範囲外へ完全回避せよ！`);
     },
 
     spawnEnemyProjectile(ctx, mob, aimAngle, mode = null) {
@@ -749,22 +1239,22 @@
       ctx.audio.playShoot();
 
       if (pType === 'fan5') {
-        // 5方向扇状弾幕（Stage 3〜8）
+        // 5方向扇状弾幕（弾速 1.25倍）
         for (const offset of [-0.52, -0.26, 0, 0.26, 0.52]) {
           const ang = aimAngle + offset;
           this.projectiles.push({
             kind: 'radical_spread', x: mob.x + Math.cos(ang) * 14, y: mob.y + Math.sin(ang) * 14,
-            vx: Math.cos(ang) * 200, vy: Math.sin(ang) * 200, radius: 6, life: 1.55,
+            vx: Math.cos(ang) * 250, vy: Math.sin(ang) * 250, radius: 6, life: 1.55,
             atk: mob.atk * 0.9, maxHp: mob.maxHp, level: mob.level, isRadical: true, deflectable: true, trail: [],
           });
         }
       } else if (pType === 'homing_proton') {
-        // ゆっくり追尾する誘導プロトン弾（一定時間で消滅・弾き返し可能）
+        // 追尾プロトン弾（弾速 1.25倍）
         for (const offset of [-0.35, 0.35]) {
           const ang = aimAngle + offset;
           this.projectiles.push({
             kind: 'proton_beam', x: mob.x + Math.cos(ang) * 14, y: mob.y + Math.sin(ang) * 14,
-            vx: Math.cos(ang) * 145, vy: Math.sin(ang) * 145, speed: 155, homing: true,
+            vx: Math.cos(ang) * 182, vy: Math.sin(ang) * 182, speed: 194, homing: true,
             radius: 7.5, life: 2.35, atk: mob.atk * 1.0, maxHp: mob.maxHp, level: mob.level, isRadical: false, deflectable: true, trail: [],
           });
         }
@@ -773,20 +1263,20 @@
           const ang = aimAngle + offset;
           this.projectiles.push({
             kind: 'radical_spread', x: mob.x + Math.cos(ang) * 14, y: mob.y + Math.sin(ang) * 14,
-            vx: Math.cos(ang) * 205, vy: Math.sin(ang) * 205, radius: 6, life: 1.55,
+            vx: Math.cos(ang) * 256, vy: Math.sin(ang) * 256, radius: 6, life: 1.55,
             atk: mob.atk * 0.95, maxHp: mob.maxHp, level: mob.level, isRadical: true, deflectable: true, trail: [],
           });
         }
       } else if (pType === 'heavy_toxic') {
         this.projectiles.push({
           kind: 'heavy_toxic', x: mob.x + Math.cos(aimAngle) * 14, y: mob.y + Math.sin(aimAngle) * 14,
-          vx: Math.cos(aimAngle) * 190, vy: Math.sin(aimAngle) * 190, radius: 8, life: 1.4,
+          vx: Math.cos(aimAngle) * 238, vy: Math.sin(aimAngle) * 238, radius: 8, life: 1.4,
           atk: mob.atk * 1.05, maxHp: mob.maxHp, level: mob.level, isRadical: true, deflectable: true, trail: [],
         });
       } else {
         this.projectiles.push({
           kind: 'proton_beam', x: mob.x + Math.cos(aimAngle) * 14, y: mob.y + Math.sin(aimAngle) * 14,
-          vx: Math.cos(aimAngle) * 295, vy: Math.sin(aimAngle) * 295, radius: 7, life: 1.5,
+          vx: Math.cos(aimAngle) * 368, vy: Math.sin(aimAngle) * 368, radius: 7, life: 1.5,
           atk: mob.atk * 1.0, maxHp: mob.maxHp, level: mob.level, isRadical: false, deflectable: true, trail: [],
         });
       }
@@ -877,6 +1367,53 @@
         }
       }
 
+      // 2.9 第2部：即死級／確定即死「範囲予兆（AoE）」カウントダウン・着弾＆JUST DODGE判定
+      if (this.lethalAoes) {
+        for (let i = this.lethalAoes.length - 1; i >= 0; i--) {
+          const aoe = this.lethalAoes[i];
+          if (!inSafe && this.isPointInsideLethalAoe(aoe, player.x, player.y)) {
+            aoe.playerWasInside = true;
+          }
+          aoe.timer -= dt;
+          if (aoe.timer > 0 && aoe.timer <= 0.7 && !aoe.warnedFinal) {
+            aoe.warnedFinal = true;
+            ctx.audio.playAoeWarning();
+          }
+          if (aoe.timer <= 0) {
+            ctx.audio.playAoeDetonate();
+            if (!this.lethalExplosions) this.lethalExplosions = [];
+            this.lethalExplosions.push({ ...aoe, life: 0.42, maxLife: 0.42 });
+
+            const hit = !inSafe && this.isPointInsideLethalAoe(aoe, player.x, player.y);
+            this.lethalAoes.splice(i, 1);
+            if (hit) {
+              const respawned = this.applyLethalAoeHit(ctx, aoe, stats);
+              if (respawned) return;
+            } else if (!inSafe) {
+              const clearDist = this.getLethalAoeClearance(aoe, player.x, player.y);
+              if ((aoe.playerWasInside && clearDist <= 90) || clearDist <= 42) {
+                ctx.audio.playDeflect();
+                player.atp = Math.min(stats.maxAtp, player.atp + 8);
+                this.floatingTexts.push({
+                  x: player.x,
+                  y: player.y - 34,
+                  text: '⚡ JUST DODGE!',
+                  color: '#fde047',
+                  life: 1.15,
+                });
+                ctx.pushChatLog('⚡ JUST DODGE!（ヌクレオチド切断を回避！）', 'levelup');
+              }
+            }
+          }
+        }
+      }
+      if (this.lethalExplosions) {
+        for (let i = this.lethalExplosions.length - 1; i >= 0; i--) {
+          this.lethalExplosions[i].life -= dt;
+          if (this.lethalExplosions[i].life <= 0) this.lethalExplosions.splice(i, 1);
+        }
+      }
+
       // 3. 毒霧・酸性プール更新
       for (let i = this.hazardZones.length - 1; i >= 0; i--) {
         const hz = this.hazardZones[i];
@@ -918,9 +1455,9 @@
       const player = ctx.player;
       const inSafe = AA.WORLD.isInSafeZone(area, player.x, player.y);
       const stageNum = area.stage || 1;
-      // ステージ進行に応じた予備動作＆クールダウン調整（S1-2長め / S6-8高速）
-      const windupScale = stageNum <= 2 ? 1.2 : stageNum >= 6 ? 0.85 : 1.0;
-      const cdScale = stageNum <= 2 ? 1.25 : stageNum >= 6 ? 0.78 : 1.0;
+      // ステージ進行に応じた予備動作＆クールダウン調整（全ステージ攻撃・突進頻度約1.25倍へ強化）
+      const windupScale = (stageNum <= 2 ? 1.15 : stageNum >= 6 ? 0.82 : 0.95) * 0.92;
+      const cdScale = (stageNum <= 2 ? 1.15 : stageNum >= 6 ? 0.78 : 0.95) * 0.8;
 
       for (const mob of this.mobs) {
         if (!mob.alive) {
@@ -1043,13 +1580,19 @@
               mob.aiState = 'idle';
               mob.attackCooldown = 2.2 * cdScale;
             } else if (pat === 'double_charge' || pat === 'charger') {
-              // パターンF：2段階連続突進 / 通常突進
-              const rushSpeed = pat === 'double_charge' ? 405 : 370;
+              // パターンF：2段階連続突進 / 通常突進（速度 1.25倍）
+              const rushSpeed = pat === 'double_charge' ? 505 : 460;
               mob.chargeVx = Math.cos(mob.aimAngle) * rushSpeed;
               mob.chargeVy = Math.sin(mob.aimAngle) * rushSpeed;
               mob.aiState = 'charging';
-              mob.aiTimer = mob.chargeStage === 1 ? 0.32 : 0.45;
+              mob.aiTimer = mob.chargeStage === 1 ? 0.3 : 0.42;
               ctx.audio.playEnemySlash();
+            } else if (pat.startsWith('lethal_aoe_')) {
+              // 第2部：即死級「範囲予兆（AoE）」発動
+              const shape = pat.replace('lethal_aoe_', '');
+              this.spawnLethalAoe(ctx, mob, shape, mob.aimAngle);
+              mob.aiState = 'idle';
+              mob.attackCooldown = (mob.isFieldBoss ? 3.2 : 4.1) * cdScale;
             } else if (pat === 'melee') {
               ctx.audio.playEnemySlash();
               this.enemySlashes.push({
@@ -1105,8 +1648,9 @@
             }
           }
         } else {
-          // 待機・追尾・攻撃パターン抽選
-          if (!inSafe && dist < 260) {
+          // 待機・追尾・攻撃パターン抽選（索敵範囲拡大：通常380px / フィールドボス480px）
+          const aggroRange = mob.isFieldBoss ? 480 : 380;
+          if (!inSafe && dist < aggroRange) {
             mob.aimAngle = angToPlayer;
             const nextPat = patterns[mob.patternIdx % patterns.length];
 
@@ -1123,29 +1667,32 @@
             };
 
             if (mob.attackCooldown <= 0) {
-              if (nextPat === 'fan_slash' && dist <= 90) {
-                triggerWindup('fan_slash', 0.7);
+              if (nextPat.startsWith('lethal_aoe_') && dist <= (mob.isFieldBoss ? 440 : 320)) {
+                triggerWindup(nextPat, 0.4);
                 continue;
-              } else if (nextPat === 'donut_pulse' && dist <= 135) {
-                triggerWindup('donut_pulse', 0.75);
+              } else if (nextPat === 'fan_slash' && dist <= 96) {
+                triggerWindup('fan_slash', 0.65);
                 continue;
-              } else if (nextPat === 'laser_beam' && dist <= 255) {
-                triggerWindup('laser_beam', 0.9);
+              } else if (nextPat === 'donut_pulse' && dist <= 145) {
+                triggerWindup('donut_pulse', 0.7);
                 continue;
-              } else if (nextPat === 'spread_homing' && dist <= 245) {
-                triggerWindup('spread_homing', 0.55);
+              } else if (nextPat === 'laser_beam' && dist <= 285) {
+                triggerWindup('laser_beam', 0.85);
                 continue;
-              } else if (nextPat === 'acid_pool_aoe' && dist <= 235) {
-                triggerWindup('acid_pool_aoe', 0.45);
+              } else if (nextPat === 'spread_homing' && dist <= 280) {
+                triggerWindup('spread_homing', 0.5);
                 continue;
-              } else if ((nextPat === 'double_charge' || nextPat === 'charger') && dist <= 220) {
-                triggerWindup(nextPat, 0.6);
+              } else if (nextPat === 'acid_pool_aoe' && dist <= 270) {
+                triggerWindup('acid_pool_aoe', 0.42);
                 continue;
-              } else if (nextPat === 'melee' && dist <= 56) {
-                triggerWindup('melee', 0.42);
+              } else if ((nextPat === 'double_charge' || nextPat === 'charger') && dist <= 265) {
+                triggerWindup(nextPat, 0.55);
                 continue;
-              } else if (nextPat === 'ranged' && dist <= 235) {
-                triggerWindup('ranged', 0.55);
+              } else if (nextPat === 'melee' && dist <= 62) {
+                triggerWindup('melee', 0.38);
+                continue;
+              } else if (nextPat === 'ranged' && dist <= 275) {
+                triggerWindup('ranged', 0.5);
                 continue;
               }
             }
@@ -1155,15 +1702,31 @@
                 mob.vx = -(dx / dist) * (mob.speed * 0.72);
                 mob.vy = -(dy / dist) * (mob.speed * 0.72);
               } else if (dist > 190) {
-                mob.vx = (dx / dist) * (mob.speed * 0.85);
-                mob.vy = (dy / dist) * (mob.speed * 0.85);
+                mob.vx = (dx / dist) * (mob.speed * 0.9);
+                mob.vy = (dy / dist) * (mob.speed * 0.9);
               } else {
                 mob.vx *= 0.85;
                 mob.vy *= 0.85;
               }
             } else {
-              mob.vx = (dx / dist) * (mob.speed * 1.1);
-              mob.vy = (dy / dist) * (mob.speed * 1.1);
+              mob.vx = (dx / dist) * (mob.speed * 1.12);
+              mob.vy = (dy / dist) * (mob.speed * 1.12);
+            }
+
+            // 第2部：塩基エネミーの相補的群れ行動（A↔T/U・G↔C同士が引き合って連携行動）
+            if (mob.baseCode && Array.isArray(mob.basePair)) {
+              for (const ally of this.mobs) {
+                if (!ally.alive || ally.id === mob.id || !ally.baseCode) continue;
+                if (!mob.basePair.includes(ally.baseCode)) continue;
+                const adx = ally.x - mob.x;
+                const ady = ally.y - mob.y;
+                const ad = Math.hypot(adx, ady);
+                if (ad > 58 && ad < 195) {
+                  mob.vx += (adx / ad) * 26;
+                  mob.vy += (ady / ad) * 26;
+                  break;
+                }
+              }
             }
           } else {
             mob.wanderTimer -= dt;
@@ -1342,6 +1905,9 @@
           ctx.audio.playConfirm();
           const newArea = AA.WORLD.AREAS[portal.targetArea];
           ctx.registerUnlockedStage(newArea.stage);
+          if (newArea.stage >= 9) {
+            ctx.triggerPart2LimitBreak();
+          }
           ctx.setFieldLog(`${newArea.name}（${newArea.tier}）に入った！`);
           ctx.toast(`エリア移動: ${newArea.name}`, 'gold');
           ctx.saveGame(true);
@@ -1470,23 +2036,23 @@
             ], ['secondary_structure']);
           } else if (qState === 'active' && (p.atoms.S || 0) >= 5) {
             p.quests.sulfur_hunt = 'completed';
-            if (!p.ownedCoenzymes.includes('FAD')) p.ownedCoenzymes.push('FAD');
+            p.items.MOLECULAR_CHAPERONE = (p.items.MOLECULAR_CHAPERONE || 0) + 2;
             p.items.BUFFER_SOLUTION = (p.items.BUFFER_SOLUTION || 0) + 2;
             const lvUp = AA.DATA.grantExp(p, 650);
             ctx.audio.playLevelUp();
             if (lvUp > 0) ctx.pushChatLog(`🎉 [LEVEL UP] クエスト報酬で Lv.${p.level} に到達！`, 'levelup');
             this.openDialogue(ctx, npc.name, npc.role, [
               'おおっ！S（硫黄）原子を5個以上も集めてきたのか！最高にアツいぜ！',
-              'お礼に 650 EXP とレア補酵素『FAD』、『安定化バッファー×2』をやるぜ！',
-            ], ['secondary_structure', 'coenzyme_holo']);
+              'お礼に 650 EXP と『分子シャペロン×2』『安定化バッファー×2』をやるぜ！',
+            ], ['secondary_structure']);
           } else {
             if (qState === 'not_started') {
               p.quests.sulfur_hunt = 'active';
               ctx.toast('サブクエスト受注：硫黄集め', 'gold');
             }
             this.openDialogue(ctx, npc.name, npc.role, [
-              'よぉ！俺はヘリックス兄貴！「αヘリックス」ってのはRPGでいう攻撃特化ジョブだぜ！\n残基数5以上でメニューの「構造進化」から変身できる！',
-              '【サブクエスト：硫黄集め】\nS（硫黄）原子を5個以上集めて俺に見せてくれ！（消費はしないぜ）\n東のフィールドの敵や南の結晶だまりにあるぞ！報酬は超レア補酵素『FAD』だ！',
+              'よぉ！俺はヘリックス兄貴！「αヘリックス」ってのはRPGでいう攻撃特化ジョブだぜ！\nLv.15＆残基数5以上でメニューの「構造進化」から変身できる！',
+              '【サブクエスト：硫黄集め】\nS（硫黄）原子を5個以上集めて俺に見せてくれ！（消費はしないぜ）\nStage 3 以降の敵から集められるぞ！報酬は 650 EXP と『分子シャペロン×2』『安定化バッファー×2』だ！',
             ], ['secondary_structure']);
           }
           break;
@@ -1569,7 +2135,7 @@
 
           const qh = p.quests.coenzyme_hunter;
           const shards = p.questItems.coenzyme_shard || 0;
-          if (qh !== 'completed' && shards >= 2) {
+          if (qh !== 'completed' && shards >= 2 && p.flags.s6_cleared) {
             p.quests.coenzyme_hunter = 'completed';
             if (!p.ownedCoenzymes.includes('NAD_PLUS')) p.ownedCoenzymes.push('NAD_PLUS');
             p.items.CATALYST_BOOST = (p.items.CATALYST_BOOST || 0) + 2;
@@ -1577,8 +2143,14 @@
             ctx.audio.playLevelUp();
             if (lvUp > 0) ctx.pushChatLog(`🎉 [LEVEL UP] クエスト報酬で Lv.${p.level} に到達！`, 'levelup');
             this.openDialogue(ctx, npc.name, npc.role, [
-              'おお、『補酵素の欠片』を2つ集めてきたな！見事な探索力じゃ！',
+              'おお、Stage 6 を突破し『補酵素の欠片』も2つ集めてきたな！見事な力量じゃ！',
               '約束通り、1600 EXP と伝説の補酵素『NAD⁺』、『触媒オーバードライブ×2』を授けよう！',
+            ], ['chaperone_folding', 'coenzyme_holo']);
+          } else if (qh !== 'completed' && shards >= 2 && !p.flags.s6_cleared) {
+            if (qh === 'not_started') p.quests.coenzyme_hunter = 'active';
+            this.openDialogue(ctx, npc.name, npc.role, [
+              'おお、『補酵素の欠片』を2つ集めてきたか！素晴らしい探索力じゃ！',
+              'じゃが上位補酵素『NAD⁺』は Stage 6『ミトコンドリア内膜』の中ボスを撃破した実力者のみ扱える秘宝じゃ。\nStage 6 を突破したら再び話しかけてくれ！',
             ], ['chaperone_folding', 'coenzyme_holo']);
           } else {
             if (qh === 'not_started') {
@@ -1587,8 +2159,8 @@
             }
             this.openDialogue(ctx, npc.name, npc.role, [
               'よくぞ『シャペロンの神殿』へ参った！わしは立体構造の介添人・シャペロン師匠じゃ。',
-              'そなたに【フォールディング（三次構造化）】の秘儀を解放しよう！\nメニューの「構造進化」から実行すれば、長い鎖を立体的に折り畳み、HPが一気に μmol 帯へ覚醒するぞ！（残基数6以上推奨）',
-              `【サブクエスト：補酵素ハンター】（現在 ${shards}/2 個）\n粗面小胞体とゴルジ体の試薬棚にある『補酵素の欠片』を2個集めてくれば、超強力な補酵素『NAD⁺』を授けよう！`,
+              'そなたに【フォールディング（三次構造化）】の秘儀を解放しよう！\nメニューの「構造進化」から実行すれば、長い鎖を立体的に折り畳み、HPが一気に μmol 帯へ覚醒するぞ！（Lv.38以上＆残基数6以上）',
+              `【サブクエスト：補酵素ハンター】（現在 ${shards}/2 個）\n粗面小胞体とゴルジ体の試薬棚にある『補酵素の欠片』を2個集め、Stage 6 を突破したら報告に来い。強力な補酵素『NAD⁺』を授けよう！`,
             ], ['chaperone_folding', 'coenzyme_holo']);
           }
           break;
@@ -1612,8 +2184,8 @@
 
         case 's6_guide':
           this.openDialogue(ctx, npc.name, npc.role, [
-            'Stage 6『ミトコンドリア内膜』(Lv.61〜72) へようこそ！ここの敵は長射程の【貫通電子ビーム】や複合攻撃を仕掛けてくる強敵ばかりだ！',
-            'Lv.65 に達するとメニューの「構造進化・修復」から【ホロ酵素化・補酵素装備（mmol昇格）】を解放できる！さらに北の高熱クリステ地帯の奥には耐熱の隠し設計図『タキポリメラーゼ』が眠っているぞ！',
+            'Stage 6『ミトコンドリア内膜』(Lv.61〜72) へようこそ！ここの敵は長射程の【貫通電子ビーム】や複合攻撃を仕掛けてくる強敵ばかりだ！さらにここから上位補酵素のドロップも解禁されるぞ！',
+            'Lv.65以上かつこの Stage 6 中ボス『活性酸素シトクロム』を撃破すると、メニューの「構造進化・修復」から【活性ポケット拡張（ホロ酵素化・mmol昇格）】が解禁される！北の高熱クリステ地帯の奥には耐熱の隠し設計図『タキポリメラーゼ』も眠っているぞ！',
           ], ['coenzyme_holo']);
           break;
 
@@ -1626,10 +2198,18 @@
 
         case 'holo_sage':
           this.openDialogue(ctx, npc.name, npc.role, [
-            'ここが最終エリア『活性中心の深淵』じゃ。目の前のラスボス『不可逆的阻害剤 Ω』は mmol 級の強敵！',
-            '必ずメニューの「構造進化」で【フォールディング】し、さらに「補酵素装備」でヘム鉄・NAD⁺・FAD・亜鉛イオン（このエリア北の鉱脈にあるぞ！）を装備して【ホロ酵素】へ覚醒せよ！',
-            'ラスボスが「共有結合ロック」の予兆を出したら、迷わず『アンチアビリティ → 競合阻害』で打ち消すのじゃ！勝利を祈っておる！',
+            'ここが第1部の最終エリア『活性中心の深淵』じゃ。目の前のラスボス『不可逆的阻害剤 Ω』は mmol 級の強敵！',
+            '必ずメニューの「構造進化」で【フォールディング】＆【活性ポケット拡張】を済ませ、補酵素を装備した【ホロ酵素】へ覚醒せよ！',
+            '撃破すれば東の門から【第2部（本番編）Stage 9：塩基の海（ヌクレオチド・プール）】が開かれるぞ！勝利を祈っておる！',
           ], ['coenzyme_holo', 'competitive_inhibition']);
+          break;
+
+        case 'nucleotide_observer':
+          this.openDialogue(ctx, npc.name, npc.role, [
+            'ようこそ【第2部（本番編）】の幕開け、Stage 9『塩基の海（ヌクレオチド・プール）』へ！ここはアミノ酸を超え、核酸（DNA / RNA）の領域じゃ。',
+            'この海に群れる5種の塩基『アデニン(A)』『チミン(T)』『グアニン(G)』『シトシン(C)』『ウラシル(U)』は、相補ペア（A=T / A=U / G≡C）で引き合って行動する！片方を倒せば隣の相補塩基にも【相補崩壊ダメージ】が連鎖するぞ！',
+            '⚠ 最重要警告：東に潜む『オリゴヌクレオチド鎖（一本鎖DNA）』や塩基群は、フィールド上でそのままリアルタイム戦闘を行う！\n地面に赤い警告エリアとカウントダウン（2.5〜3.5秒）が出たら即死級（最大HPの90〜100%）じゃ！Shiftダッシュで必ず赤い範囲の外へ抜け出せ！',
+          ], ['nucleotide_sea']);
           break;
       }
       ctx.saveGame(true);
@@ -1888,6 +2468,160 @@
         g.restore();
       }
 
+      // 5.7 第2部：即死級／確定即死「範囲予兆（AoE）」赤い警告エリア＆カウントダウンゲージ描画
+      for (const aoe of this.lethalAoes || []) {
+        const prog = 1 - Math.max(0, aoe.timer / aoe.maxTimer);
+        const isFinal = aoe.timer <= 0.7;
+        const pulse = 0.55 + Math.sin(this.time * (isFinal ? 30 : 18)) * 0.35;
+        const borderCol = isFinal
+          ? (Math.floor(this.time * 18) % 2 === 0 ? '#ffffff' : '#ff2d55')
+          : aoe.isInstantKill
+            ? `rgba(255, 70, 95, ${0.8 + pulse * 0.2})`
+            : `rgba(254, 202, 202, ${0.7 + pulse * 0.3})`;
+        g.save();
+        if (aoe.shape === 'circle') {
+          g.fillStyle = `rgba(239, 68, 68, ${0.16 + prog * 0.3})`;
+          g.strokeStyle = borderCol;
+          g.lineWidth = aoe.isInstantKill ? (isFinal ? 4.5 : 3.6) : 3;
+          g.beginPath();
+          g.arc(aoe.x, aoe.y, aoe.radius, 0, Math.PI * 2);
+          g.fill();
+          g.stroke();
+          // 進行に合わせて内側から満ちる即死カウント円
+          g.fillStyle = `rgba(220, 38, 38, ${0.2 + prog * 0.38})`;
+          g.beginPath();
+          g.arc(aoe.x, aoe.y, aoe.radius * prog, 0, Math.PI * 2);
+          g.fill();
+        } else if (aoe.shape === 'laser') {
+          g.translate(aoe.x, aoe.y);
+          g.rotate(aoe.angle);
+          g.fillStyle = `rgba(239, 68, 68, ${0.18 + prog * 0.28})`;
+          g.strokeStyle = borderCol;
+          g.lineWidth = aoe.isInstantKill ? (isFinal ? 4.2 : 3.2) : 2.5;
+          g.fillRect(0, -aoe.halfWidth, aoe.length, aoe.halfWidth * 2);
+          g.strokeRect(0, -aoe.halfWidth, aoe.length, aoe.halfWidth * 2);
+          // 中央から広がる即死帯
+          const innerH = aoe.halfWidth * prog;
+          g.fillStyle = `rgba(220, 38, 38, ${0.28 + prog * 0.4})`;
+          g.fillRect(0, -innerH, aoe.length, innerH * 2);
+        } else if (aoe.shape === 'donut') {
+          g.fillStyle = `rgba(239, 68, 68, ${0.18 + prog * 0.32})`;
+          g.beginPath();
+          g.arc(aoe.x, aoe.y, aoe.outerRadius, 0, Math.PI * 2);
+          g.arc(aoe.x, aoe.y, aoe.innerRadius, 0, Math.PI * 2, true);
+          g.fill('evenodd');
+          g.strokeStyle = borderCol;
+          g.lineWidth = aoe.isInstantKill ? (isFinal ? 4.2 : 3.4) : 2.8;
+          g.beginPath();
+          g.arc(aoe.x, aoe.y, aoe.outerRadius, 0, Math.PI * 2);
+          g.stroke();
+          // 内側セーフゾーン明示（緑）
+          g.fillStyle = 'rgba(16, 185, 129, 0.18)';
+          g.strokeStyle = '#34d399';
+          g.lineWidth = 2.6;
+          g.beginPath();
+          g.arc(aoe.x, aoe.y, aoe.innerRadius, 0, Math.PI * 2);
+          g.fill();
+          g.stroke();
+          g.fillStyle = '#6ee7b7';
+          g.font = 'bold 11px monospace';
+          g.textAlign = 'center';
+          g.fillText('SAFE', aoe.x, aoe.y + 4);
+        } else if (aoe.shape === 'grid') {
+          const offsets = [-aoe.spacing, 0, aoe.spacing];
+          g.fillStyle = `rgba(239, 68, 68, ${0.18 + prog * 0.32})`;
+          g.strokeStyle = borderCol;
+          g.lineWidth = aoe.isInstantKill ? (isFinal ? 3.5 : 2.6) : 1.8;
+          for (const o of offsets) {
+            // 縦帯
+            g.fillRect(aoe.x + o - aoe.halfWidth, aoe.y - aoe.extent, aoe.halfWidth * 2, aoe.extent * 2);
+            g.strokeRect(aoe.x + o - aoe.halfWidth, aoe.y - aoe.extent, aoe.halfWidth * 2, aoe.extent * 2);
+            // 横帯
+            g.fillRect(aoe.x - aoe.extent, aoe.y + o - aoe.halfWidth, aoe.extent * 2, aoe.halfWidth * 2);
+            g.strokeRect(aoe.x - aoe.extent, aoe.y + o - aoe.halfWidth, aoe.extent * 2, aoe.halfWidth * 2);
+          }
+        }
+        g.restore();
+
+        // カウントダウンゲージ＆攻撃名ラベル（ワールド座標）
+        g.save();
+        const lx = aoe.shape === 'laser' ? aoe.x + Math.cos(aoe.angle) * 110 : aoe.x;
+        const ly = aoe.shape === 'laser' ? aoe.y + Math.sin(aoe.angle) * 110 - 28 : aoe.y - 24;
+        const bw = aoe.isInstantKill ? 128 : 112;
+        g.fillStyle = 'rgba(15, 5, 10, 0.9)';
+        g.strokeStyle = isFinal ? '#fde047' : '#ef4444';
+        g.lineWidth = isFinal ? 2.2 : 1.5;
+        g.beginPath();
+        g.roundRect(lx - bw / 2, ly - 18, bw, 28, 5);
+        g.fill();
+        g.stroke();
+        g.fillStyle = isFinal ? '#fef08a' : '#fecaca';
+        g.font = 'bold 10px sans-serif';
+        g.textAlign = 'center';
+        const icon = aoe.isInstantKill ? '☠' : '☢';
+        g.fillText(`${icon} ${aoe.label} ${Math.max(0, aoe.timer).toFixed(1)}s`, lx, ly - 5);
+        g.fillStyle = '#3f0d16';
+        g.fillRect(lx - bw / 2 + 6, ly, bw - 12, 6);
+        g.fillStyle = isFinal ? '#fde047' : '#ef4444';
+        g.fillRect(lx - bw / 2 + 6, ly, (bw - 12) * prog, 6);
+        g.restore();
+      }
+
+      // 即死級AoE着弾フラッシュ
+      for (const ex of this.lethalExplosions || []) {
+        const a = Math.max(0, ex.life / ex.maxLife);
+        g.save();
+        g.globalAlpha = a * 0.85;
+        g.fillStyle = '#fef08a';
+        if (ex.shape === 'circle') {
+          g.beginPath();
+          g.arc(ex.x, ex.y, ex.radius, 0, Math.PI * 2);
+          g.fill();
+        } else if (ex.shape === 'laser') {
+          g.translate(ex.x, ex.y);
+          g.rotate(ex.angle);
+          g.fillRect(0, -ex.halfWidth, ex.length, ex.halfWidth * 2);
+        } else if (ex.shape === 'donut') {
+          g.beginPath();
+          g.arc(ex.x, ex.y, ex.outerRadius, 0, Math.PI * 2);
+          g.arc(ex.x, ex.y, ex.innerRadius, 0, Math.PI * 2, true);
+          g.fill('evenodd');
+        } else if (ex.shape === 'grid') {
+          for (const o of [-ex.spacing, 0, ex.spacing]) {
+            g.fillRect(ex.x + o - ex.halfWidth, ex.y - ex.extent, ex.halfWidth * 2, ex.extent * 2);
+            g.fillRect(ex.x - ex.extent, ex.y + o - ex.halfWidth, ex.extent * 2, ex.halfWidth * 2);
+          }
+        }
+        g.restore();
+      }
+
+      // 5.8 第2部：相補塩基ペア（A=T / A=U / G≡C）の水素結合リンク描画
+      for (let i = 0; i < this.mobs.length; i++) {
+        const m1 = this.mobs[i];
+        if (!m1.alive || !m1.baseCode || !Array.isArray(m1.basePair)) continue;
+        for (let j = i + 1; j < this.mobs.length; j++) {
+          const m2 = this.mobs[j];
+          if (!m2.alive || !m2.baseCode || !m1.basePair.includes(m2.baseCode)) continue;
+          const d = Math.hypot(m2.x - m1.x, m2.y - m1.y);
+          if (d > 170) continue;
+          const isGC = m1.baseCode === 'G' || m1.baseCode === 'C';
+          g.save();
+          g.strokeStyle = isGC ? 'rgba(52, 211, 153, 0.55)' : 'rgba(56, 189, 248, 0.55)';
+          g.lineWidth = 1.6;
+          g.setLineDash([4, 4]);
+          const nx = -(m2.y - m1.y) / (d || 1);
+          const ny = (m2.x - m1.x) / (d || 1);
+          const lines = isGC ? [-4, 0, 4] : [-2.5, 2.5];
+          for (const off of lines) {
+            g.beginPath();
+            g.moveTo(m1.x + nx * off, m1.y + ny * off);
+            g.lineTo(m2.x + nx * off, m2.y + ny * off);
+            g.stroke();
+          }
+          g.restore();
+        }
+      }
+
       // 6. 雑魚敵描画（固有分子ビジュアル＋攻撃予兆リング・突進予測線）
       for (const mob of this.mobs) {
         if (!mob.alive) continue;
@@ -1966,13 +2700,13 @@
         g.fillRect(mob.x - 18, mob.y - 25, 36 * hpRatio, 5);
 
         const mobLv = mob.level || 1;
-        const lvGap = Math.abs((player.level || 1) - mobLv);
+        const lvDiff = (player.level || 1) - mobLv;
         const mobUnitRank = AA.DATA.getUnitRank(mob.maxHp);
         const playerUnitRank = AA.DATA.getUnitRank(AA.DATA.computePlayerStats(player).maxHp);
         let lvColor = '#e2faf5';
         if (mobUnitRank > playerUnitRank) lvColor = '#fb7185';
-        else if (lvGap >= 10) lvColor = '#94a3b8';
-        else if (mobLv > (player.level || 1) + 4) lvColor = '#fde047';
+        else if (lvDiff >= 8) lvColor = '#94a3b8';
+        else if (mobLv >= (player.level || 1) + 5) lvColor = '#fde047';
 
         g.font = 'bold 10.5px monospace';
         g.textAlign = 'center';
@@ -2158,6 +2892,52 @@
         g.restore();
       }
 
+      // 即死級AoEカウントダウン中の赤い緊張ビネット（スクリーン座標）
+      if (this.lethalAoes && this.lethalAoes.length > 0) {
+        const tAlpha = 0.22 + Math.sin(this.time * 12) * 0.12;
+        g.save();
+        const lg = g.createRadialGradient(vw / 2, vh / 2, 200, vw / 2, vh / 2, 540);
+        lg.addColorStop(0, 'rgba(220, 38, 38, 0)');
+        lg.addColorStop(1, `rgba(220, 38, 38, ${tAlpha})`);
+        g.fillStyle = lg;
+        g.fillRect(0, 0, vw, vh);
+        g.restore();
+      }
+
+      // 第2部：リアルタイム・フィールドボス（一本鎖DNA）用の上部中央HPバー
+      const fieldBoss = (this.mobs || []).find((m) => m.alive && m.isFieldBoss);
+      if (fieldBoss && !ctx.hudHidden) {
+        const bw = 340;
+        const bx = (vw - bw) / 2;
+        const by = 14;
+        g.save();
+        g.fillStyle = 'rgba(4, 14, 26, 0.9)';
+        g.strokeStyle = '#00f5d4';
+        g.lineWidth = 1.6;
+        g.beginPath();
+        g.roundRect(bx, by, bw, 46, 8);
+        g.fill();
+        g.stroke();
+        g.fillStyle = '#ffffff';
+        g.font = 'bold 12px sans-serif';
+        g.textAlign = 'left';
+        g.fillText(`🧬 FIELD BOSS: ${fieldBoss.name} (Lv.${fieldBoss.level})`, bx + 10, by + 17);
+        g.fillStyle = '#67e8f9';
+        g.font = '10.5px monospace';
+        g.textAlign = 'right';
+        g.fillText(`${AA.DATA.formatMol(fieldBoss.hp)} / ${AA.DATA.formatMol(fieldBoss.maxHp)}`, bx + bw - 10, by + 17);
+        const br = Math.max(0, fieldBoss.hp / fieldBoss.maxHp);
+        g.fillStyle = '#0f172a';
+        g.fillRect(bx + 10, by + 25, bw - 20, 12);
+        const bg = g.createLinearGradient(bx + 10, 0, bx + bw - 10, 0);
+        bg.addColorStop(0, '#00f5d4');
+        bg.addColorStop(0.5, '#38bdf8');
+        bg.addColorStop(1, '#c084fc');
+        g.fillStyle = bg;
+        g.fillRect(bx + 10, by + 25, (bw - 20) * br, 12);
+        g.restore();
+      }
+
       // 被弾時の赤いエッジ衝撃フラッシュ（スクリーン座標）
       if (this.damageFlash > 0) {
         const a = Math.min(0.45, (this.damageFlash / 0.22) * 0.42);
@@ -2263,6 +3043,9 @@
       if (e.code === 'Space') {
         e.preventDefault();
         this.triggerFieldAttack(ctx);
+      } else if (e.code === 'KeyQ') {
+        e.preventDefault();
+        this.triggerFieldSkill(ctx);
       } else if (e.code === 'Enter' || e.code === 'KeyZ') {
         e.preventDefault();
         this.interactNearby(ctx);

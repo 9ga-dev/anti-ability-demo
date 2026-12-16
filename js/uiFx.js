@@ -116,36 +116,52 @@
       this.startLoop();
     },
 
+    getShellScale() {
+      if (this.ctx && Number.isFinite(this.ctx.shellScale) && this.ctx.shellScale > 0) {
+        return this.ctx.shellScale;
+      }
+      if (this.shell) {
+        const w = this.shell.getBoundingClientRect().width;
+        if (w > 0) return w / 960;
+      }
+      return 1;
+    },
+
     getShellPoint(clientX, clientY) {
       const rect = this.shell.getBoundingClientRect();
+      const scale = this.getShellScale();
       return {
-        x: clientX - rect.left,
-        y: clientY - rect.top,
+        x: (clientX - rect.left) / scale,
+        y: (clientY - rect.top) / scale,
         rect,
+        scale,
       };
     },
 
     /** ① リップル（波紋）＋ ラバーバンド（弾力） */
     spawnRipple(targetEl, clientX, clientY) {
       if (!this.fxLayer || !targetEl) return;
+      const scale = this.getShellScale();
       const shellRect = this.shell.getBoundingClientRect();
       const btnRect = targetEl.getBoundingClientRect();
       if (btnRect.width <= 0 || btnRect.height <= 0) return;
 
+      const bw = btnRect.width / scale;
+      const bh = btnRect.height / scale;
       const cs = getComputedStyle(targetEl);
       const clipBox = document.createElement('div');
       clipBox.className = 'ui-ripple-clip';
-      clipBox.style.left = `${btnRect.left - shellRect.left}px`;
-      clipBox.style.top = `${btnRect.top - shellRect.top}px`;
-      clipBox.style.width = `${btnRect.width}px`;
-      clipBox.style.height = `${btnRect.height}px`;
+      clipBox.style.left = `${(btnRect.left - shellRect.left) / scale}px`;
+      clipBox.style.top = `${(btnRect.top - shellRect.top) / scale}px`;
+      clipBox.style.width = `${bw}px`;
+      clipBox.style.height = `${bh}px`;
       clipBox.style.borderRadius = cs.borderRadius || '6px';
 
       const wave = document.createElement('span');
       wave.className = 'ui-ripple-wave';
-      const localX = clientX != null ? clientX - btnRect.left : btnRect.width / 2;
-      const localY = clientY != null ? clientY - btnRect.top : btnRect.height / 2;
-      const size = Math.max(btnRect.width, btnRect.height) * 2.2;
+      const localX = clientX != null ? (clientX - btnRect.left) / scale : bw / 2;
+      const localY = clientY != null ? (clientY - btnRect.top) / scale : bh / 2;
+      const size = Math.max(bw, bh) * 2.2;
       wave.style.width = `${size}px`;
       wave.style.height = `${size}px`;
       wave.style.left = `${localX - size / 2}px`;
@@ -194,9 +210,14 @@
 
     burstAtElement(el, palette = null) {
       if (!el || !this.shell) return;
+      const scale = this.getShellScale();
       const shellRect = this.shell.getBoundingClientRect();
       const r = el.getBoundingClientRect();
-      this.burstAtPoint(r.left - shellRect.left + r.width / 2, r.top - shellRect.top + r.height / 2, palette);
+      this.burstAtPoint(
+        (r.left - shellRect.left + r.width / 2) / scale,
+        (r.top - shellRect.top + r.height / 2) / scale,
+        palette
+      );
     },
 
     /** ③ テキストスクランブル（サイバー・バイオ解読演出） */
@@ -331,14 +352,15 @@
       this.lockTooltip.textContent = reason.startsWith('🔒') || reason.startsWith('⚠') ? reason : `🔒 ${reason}`;
       this.lockTooltip.classList.remove('hidden');
 
+      const scale = this.getShellScale();
       const shellRect = this.shell.getBoundingClientRect();
       const btnRect = btn.getBoundingClientRect();
       const ttW = this.lockTooltip.offsetWidth || 220;
       const ttH = this.lockTooltip.offsetHeight || 34;
-      const centerX = btnRect.left - shellRect.left + btnRect.width / 2;
-      const left = Math.max(8, Math.min(shellRect.width - ttW - 8, centerX - ttW / 2));
-      let top = btnRect.top - shellRect.top - ttH - 8;
-      if (top < 8) top = btnRect.bottom - shellRect.top + 8;
+      const centerX = (btnRect.left - shellRect.left + btnRect.width / 2) / scale;
+      const left = Math.max(8, Math.min(960 - ttW - 8, centerX - ttW / 2));
+      let top = (btnRect.top - shellRect.top) / scale - ttH - 8;
+      if (top < 8) top = (btnRect.bottom - shellRect.top) / scale + 8;
       this.lockTooltip.style.left = `${Math.round(left)}px`;
       this.lockTooltip.style.top = `${Math.round(top)}px`;
     },
@@ -362,6 +384,7 @@
         this.hideFocusRing();
         return;
       }
+      const scale = this.getShellScale();
       const shellRect = this.shell.getBoundingClientRect();
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) {
@@ -369,10 +392,10 @@
         return;
       }
       const pad = 3;
-      const x = r.left - shellRect.left - pad;
-      const y = r.top - shellRect.top - pad;
-      this.focusRing.style.width = `${Math.round(r.width + pad * 2)}px`;
-      this.focusRing.style.height = `${Math.round(r.height + pad * 2)}px`;
+      const x = (r.left - shellRect.left) / scale - pad;
+      const y = (r.top - shellRect.top) / scale - pad;
+      this.focusRing.style.width = `${Math.round(r.width / scale + pad * 2)}px`;
+      this.focusRing.style.height = `${Math.round(r.height / scale + pad * 2)}px`;
       this.focusRing.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
       this.focusRing.style.borderRadius = getComputedStyle(el).borderRadius || '8px';
       this.focusRing.classList.add('visible');
@@ -390,10 +413,11 @@
         return;
       }
 
+      const scale = this.getShellScale();
       const shellRect = this.shell.getBoundingClientRect();
       const tRect = this.loupeTarget.getBoundingClientRect();
-      const cx = this.mx + shellRect.left;
-      const cy = this.my + shellRect.top;
+      const cx = this.mx * scale + shellRect.left;
+      const cy = this.my * scale + shellRect.top;
       if (cx < tRect.left || cx > tRect.right || cy < tRect.top || cy > tRect.bottom) {
         this.loupeTarget = null;
         this.loupe.classList.add('hidden');
@@ -404,10 +428,10 @@
       // カーソル上に重なりすぎないよう少し左上/右上にオフセット配置（画面端自動補正）
       let lx = this.mx + 18;
       let ly = this.my - loupeSize - 14;
-      if (lx + loupeSize > shellRect.width - 8) lx = this.mx - loupeSize - 18;
+      if (lx + loupeSize > 960 - 8) lx = this.mx - loupeSize - 18;
       if (ly < 8) ly = this.my + 20;
-      lx = Math.max(8, Math.min(shellRect.width - loupeSize - 8, lx));
-      ly = Math.max(8, Math.min(shellRect.height - loupeSize - 8, ly));
+      lx = Math.max(8, Math.min(960 - loupeSize - 8, lx));
+      ly = Math.max(8, Math.min(600 - loupeSize - 8, ly));
 
       this.loupe.style.transform = `translate3d(${Math.round(lx)}px, ${Math.round(ly)}px, 0)`;
       this.loupe.classList.remove('hidden');
@@ -539,6 +563,7 @@
       });
 
       shell.addEventListener('pointermove', (e) => {
+        if (e.pointerType === 'touch') return;
         this.usingKeyboard = false;
         const pt = this.getShellPoint(e.clientX, e.clientY);
         this.mouseInShell = true;
@@ -668,14 +693,15 @@
             this.follower.classList.toggle('locked-cursor', isLocked);
 
             if (sticky) {
+              const scale = this.getShellScale();
               const r = sticky.getBoundingClientRect();
               const pad = 4;
-              const tx = r.left - shellRect.left + r.width / 2;
-              const ty = r.top - shellRect.top + r.height / 2;
+              const tx = (r.left - shellRect.left + r.width / 2) / scale;
+              const ty = (r.top - shellRect.top + r.height / 2) / scale;
               this.fx += (tx - this.fx) * 0.28;
               this.fy += (ty - this.fy) * 0.28;
-              const w = Math.round(r.width + pad * 2);
-              const h = Math.round(r.height + pad * 2);
+              const w = Math.round(r.width / scale + pad * 2);
+              const h = Math.round(r.height / scale + pad * 2);
               this.follower.style.width = `${w}px`;
               this.follower.style.height = `${h}px`;
               this.follower.style.borderRadius = getComputedStyle(sticky).borderRadius || '8px';

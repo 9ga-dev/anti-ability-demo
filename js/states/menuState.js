@@ -79,9 +79,10 @@
     renderStatusTab(ctx, el) {
       const p = ctx.player;
       const st = AA.DATA.computePlayerStats(p);
-      const { formatMol, AMINO_ACIDS, COENZYMES, SECONDARY_STRUCTURES, RECIPES, expForNextLevel, MAX_LEVEL } = AA.DATA;
+      const { formatMol, AMINO_ACIDS, COENZYMES, SECONDARY_STRUCTURES, RECIPES, expForNextLevel } = AA.DATA;
       const skills = AA.DATA.getUnlockedSkills(p);
-      const nextExp = expForNextLevel(p.level || 1);
+      const nextExp = expForNextLevel(p.level || 1, p);
+      const lvMaxLabel = st.part2LimitBreak ? '∞ (LIMIT BREAK)' : `${st.maxLevel}`;
 
       const seqHtml = p.chain
         .map((code, idx) => {
@@ -110,13 +111,13 @@
         ${spamHtml}
         <div class="menu-grid-2">
           <div class="card-box">
-            <h3>🧬 分子ステータス（Lv.${p.level || 1} / ${MAX_LEVEL}）</h3>
-            <p><strong>進化段階：</strong> ${st.stageName} <span class="quest-badge active">${st.unitName}帯</span></p>
-            <p><strong>経験値（EXP）：</strong> ${p.level >= MAX_LEVEL ? 'MAX' : `${p.exp || 0} / ${nextExp}`}</p>
+            <h3>🧬 分子ステータス（Lv.${p.level || 1} / ${lvMaxLabel}）</h3>
+            <p><strong>進化段階：</strong> ${st.stageName} <span class="quest-badge active">${st.unitName}帯</span>${st.part2LimitBreak ? ' <span class="quest-badge done">🔓LIMIT BREAK</span>' : ''}</p>
+            <p><strong>経験値（EXP）：</strong> ${(p.level || 1) >= st.maxLevel ? 'MAX' : `${p.exp || 0} / ${nextExp}`}</p>
             <p><strong>HP（構造安定度）：</strong> ${formatMol(p.hp)} / ${formatMol(st.maxHp)}</p>
             <p><strong>MP（ATP）：</strong> ${Math.floor(p.atp)} / ${st.maxAtp}（ターン回復 +${st.atpRegen}）</p>
             <p><strong>攻撃力（ATK）：</strong> ${formatMol(st.atk)}　<strong>防御力（DEF）：</strong> ${formatMol(st.def)}</p>
-            <p><strong>加算強化倍率（上限3.0倍）：</strong> HP ×${st.hpMultTotal.toFixed(2)} / ATK ×${st.atkMultTotal.toFixed(2)} / DEF ×${st.defMultTotal.toFixed(2)}</p>
+            <p><strong>加算強化倍率（上限${st.statCap.toFixed(1)}倍${st.part2LimitBreak ? '・第2部解除済' : ''}）：</strong> HP ×${st.hpMultTotal.toFixed(2)} / ATK ×${st.atkMultTotal.toFixed(2)} / DEF ×${st.defMultTotal.toFixed(2)}</p>
             <p><strong>配列平均 等電点(pI)：</strong> ${pi.avgPI.toFixed(2)} ｜ <strong>pH相性：</strong> ${pi.affinityLabel} ${pi.isIsoelectric ? '<span class="quest-badge active">⚡等電点沈殿 DEF+30%</span>' : ''}</p>
             <p><strong>水素結合：</strong> ${st.currentHBonds} / ${st.maxHBonds} 本 ${st.hBondCritical ? '<span class="quest-badge warn">危険(攻防-50%・レシピ半減)</span>' : st.hBondUnstable ? '<span class="quest-badge warn">不安定(攻防-20%)</span>' : '<span class="quest-badge done">安定</span>'} ｜ <strong>周辺pH：</strong> ${st.phStatus.ph.toFixed(1)} (${st.phStatus.label})</p>
             <p><strong>二次構造：</strong> ${SECONDARY_STRUCTURES[p.secondaryStructure].name} ｜ <strong>三次構造：</strong> ${p.folded ? '✨ 覚醒済み' : '未実施'}</p>
@@ -136,7 +137,26 @@
           <h3>⛓ アミノ酸配列（全 ${p.chain.length} 残基）</h3>
           <div class="seq-strip">${seqHtml}</div>
         </div>
+        <div class="card-box" style="border-color:rgba(56,189,248,0.45);">
+          <h3>⚙ 設定・セーブデータ補正（再テスト用）</h3>
+          <div class="synth-row" style="margin-bottom:0;">
+            <div class="synth-info">
+              <div class="synth-name">現在のステージ適正ランクへステータス再同期（ダウングレード調整）</div>
+              <div class="synth-meta">Lv.65未満または Stage 6未突破で早期に mmol 帯へ昇格した既存セーブデータを、適正の三次構造（μmol帯）以下へ安全に再同期します。</div>
+            </div>
+            <button id="btn-resync-stage-tier" class="action-btn">🔄 ステータス再同期</button>
+          </div>
+        </div>
       `;
+
+      const resyncBtn = document.getElementById('btn-resync-stage-tier');
+      if (resyncBtn) {
+        resyncBtn.onclick = () => {
+          ctx.resyncStatsToStageTier();
+          this.syncTabAlertBadges(ctx);
+          this.renderStatusTab(ctx, el);
+        };
+      }
     },
 
     renderRibosomeTab(ctx, el) {
@@ -673,16 +693,26 @@
       else if (len < LEVEL_LOCKS.FOLDING.minLen) { foldBtnLabel = `🔒 要 残基${LEVEL_LOCKS.FOLDING.minLen}+`; foldLockReason = `要 残基${LEVEL_LOCKS.FOLDING.minLen}以上（現在 ${len}残基）`; }
       else if (foldMissingAtoms.length > 0) { foldBtnLabel = '🔒 原子不足'; foldLockReason = `原子不足：${foldMissingAtoms.join(' / ')}`; }
 
+      const holoLvOk = lv >= LEVEL_LOCKS.COENZYME.level;
+      const holoStage6Ok = Boolean(p.flags && p.flags[LEVEL_LOCKS.COENZYME.requiredFlag]);
       const canUnlockHolo = AA.DATA.canUnlockCoenzyme(p);
       const holoUnlocked = AA.DATA.isCoenzymeUnlocked(p);
       const holoCost = LEVEL_LOCKS.COENZYME.atomCost;
       const holoMissingAtoms = getMissingAtoms(holoCost);
       const canActivateHolo = !holoUnlocked && canUnlockHolo && holoMissingAtoms.length === 0;
-      let holoBtnLabel = '💎 ホロ酵素化（活性ポケット解放）';
+      const holoMissingPrereqs = [];
+      if (!holoLvOk) holoMissingPrereqs.push(`Lv.${LEVEL_LOCKS.COENZYME.level}以上（現在 Lv.${lv}）`);
+      if (!holoStage6Ok) holoMissingPrereqs.push('Stage 6（ミトコンドリア内膜）中ボス撃破');
+      let holoBtnLabel = '💎 活性ポケット拡張（ホロ酵素化）を実行';
       let holoLockReason = '';
       if (holoUnlocked) holoBtnLabel = '✨ 解放済み → 補酵素装備タブへ';
-      else if (!canUnlockHolo) { holoBtnLabel = `🔒 要 Lv.${LEVEL_LOCKS.COENZYME.level}`; holoLockReason = `要 Lv.${LEVEL_LOCKS.COENZYME.level}以上（現在 Lv.${lv}）`; }
-      else if (holoMissingAtoms.length > 0) { holoBtnLabel = '🔒 原子不足'; holoLockReason = `原子不足：${holoMissingAtoms.join(' / ')}`; }
+      else if (!canUnlockHolo) {
+        holoBtnLabel = '🔒 要 Lv.65 & Stage 6突破';
+        holoLockReason = `条件未達：${holoMissingPrereqs.join(' ＆ ')}`;
+      } else if (holoMissingAtoms.length > 0) {
+        holoBtnLabel = '🔒 原子不足';
+        holoLockReason = `原子不足：${holoMissingAtoms.join(' / ')}`;
+      }
 
       const stNow = computePlayerStats(p);
       const hCost = AA.DATA.HBOND_REPAIR_COST;
@@ -747,10 +777,11 @@
           </div>
         </div>
         <div class="card-box" style="margin-top:12px;border-color:#a78bfa;">
-          <h3 style="color:#c4b5fd;">💎 進化③：ホロ酵素化・補酵素装備解放（mmol 昇格 ｜ Lv.${LEVEL_LOCKS.COENZYME.level}+）</h3>
-          <p>Lv.${LEVEL_LOCKS.COENZYME.level}以上で活性ポケットを開放し、補酵素（ヘム鉄・Mg²⁺・Zn²⁺・NAD⁺等）を装備可能に！補酵素をセットすると <strong>mmol 帯</strong> へ到達し、Stage 7〜8 ボスに対抗できます！</p>
+          <h3 style="color:#c4b5fd;">💎 進化③：活性ポケット拡張（ホロ酵素化・mmol 昇格 ｜ Lv.${LEVEL_LOCKS.COENZYME.level}+ ＆ Stage 6突破）</h3>
+          <p>Lv.${LEVEL_LOCKS.COENZYME.level}以上かつ Stage 6（ミトコンドリア内膜）の中ボス撃破で活性ポケットを拡張！Stage 6以降で入手した補酵素を装備すると <strong>mmol 帯</strong> へ昇格し、Stage 7〜8 ボスに対抗できます！</p>
           <p>
-            解放条件：<strong>${LEVEL_LOCKS.COENZYME.label}</strong>（現在 Lv.${lv} ｜ ${holoUnlocked ? '✅ 解放済み' : canUnlockHolo ? '✨ 解放可能' : '🔒 レベル不足'}）
+            解放条件：<strong>${LEVEL_LOCKS.COENZYME.label}</strong><br />
+            達成状況：Lv.${lv}/${LEVEL_LOCKS.COENZYME.level}（${holoLvOk ? '✅達成' : '🔒未達'}）｜ Stage 6中ボス撃破（${holoStage6Ok ? '✅突破済' : '🔒未突破'}）｜ ${holoUnlocked ? '✨ 解放済み' : canUnlockHolo ? '✨ 進化可能' : '🔒 ロック中'}
           </p>
           <div style="margin-top:8px;">
             <button id="btn-unlock-holo" class="action-btn ${holoUnlocked || canActivateHolo ? '' : 'btn-locked'}" ${holoLockReason ? `data-lock-reason="${holoLockReason}"` : ''} ${holoUnlocked || canActivateHolo ? '' : 'aria-disabled="true"'}>
@@ -872,7 +903,7 @@
             return;
           }
           if (!canUnlockHolo) {
-            const msg = `⚠️ 条件未達：ホロ酵素化（補酵素装備・mmol昇格）には Lv.${LEVEL_LOCKS.COENZYME.level}以上 が必要です（現在 Lv.${lv}）`;
+            const msg = `⚠️ 条件未達（活性ポケット拡張）：${holoMissingPrereqs.join(' ＆ ')} が必要です`;
             ctx.audio.playCancel();
             ctx.toast(msg, 'rose');
             ctx.pushChatLog(msg, 'warn');
@@ -904,7 +935,8 @@
       const { COENZYMES, LEVEL_LOCKS, formatMol, computePlayerStats } = AA.DATA;
       const equipped = p.equippedCoenzymes || [];
       const coUnlocked = AA.DATA.isCoenzymeUnlocked(p);
-      const lvOk = AA.DATA.canUnlockCoenzyme(p);
+      const canUnlockHolo = AA.DATA.canUnlockCoenzyme(p);
+      const stage6Ok = Boolean(p.flags && p.flags[LEVEL_LOCKS.COENZYME.requiredFlag]);
       const holoCost = LEVEL_LOCKS.COENZYME.atomCost;
       const missingHoloAtoms = Object.entries(holoCost)
         .filter(([k, v]) => v > 0 && (p.atoms[k] || 0) < v)
@@ -929,8 +961,8 @@
                 <div class="synth-meta">${co.desc}</div>
                 ${srcHtml}
               </div>
-              <button class="action-btn" data-co="${co.id}" ${!coUnlocked ? `data-lock-reason="要 Lv.${LEVEL_LOCKS.COENZYME.level}以上＋ホロ酵素化"` : !owned ? `data-lock-reason="未入手（対応ステージのドロップ/ボスから入手）"` : ''} ${owned && coUnlocked ? '' : 'disabled'}>
-                ${!coUnlocked ? `🔒 Lv.${LEVEL_LOCKS.COENZYME.level}+` : isEq ? '外す' : '活性中心へ装備'}
+              <button class="action-btn" data-co="${co.id}" ${!coUnlocked ? `data-lock-reason="要 Lv.${LEVEL_LOCKS.COENZYME.level}以上 ＆ Stage 6突破 ＋ 活性ポケット拡張"` : !owned ? `data-lock-reason="未入手（Stage 6以降のドロップ/宝箱/ボスから入手）"` : ''} ${owned && coUnlocked ? '' : 'disabled'}>
+                ${!coUnlocked ? '🔒 要 Lv.65 & Stage 6突破' : isEq ? '外す' : '活性中心へ装備'}
               </button>
             </div>
           `;
@@ -939,8 +971,8 @@
 
       const lockNote = !coUnlocked
         ? `<div class="spam-warn-box" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-             <div>🔒 <strong>補酵素装備スロット未解放</strong>：解放には <strong>${LEVEL_LOCKS.COENZYME.label}</strong> が必要です（現在 Lv.${p.level || 1}）。</div>
-             ${lvOk ? `<button id="btn-co-unlock-holo" class="action-btn ${missingHoloAtoms.length === 0 ? '' : 'btn-locked'}" ${missingHoloAtoms.length === 0 ? '' : 'aria-disabled="true"'}>${missingHoloAtoms.length === 0 ? '💎 今すぐホロ酵素化する' : '🔒 原子不足'}</button>` : ''}
+             <div>🔒 <strong>活性ポケット（補酵素装備スロット）未解放</strong>：解放には <strong>${LEVEL_LOCKS.COENZYME.label}</strong> が必要です（現在 Lv.${p.level || 1} ｜ Stage 6：${stage6Ok ? '✅突破済' : '🔒未突破'}）。</div>
+             ${canUnlockHolo ? `<button id="btn-co-unlock-holo" class="action-btn ${missingHoloAtoms.length === 0 ? '' : 'btn-locked'}" ${missingHoloAtoms.length === 0 ? '' : 'aria-disabled="true"'}>${missingHoloAtoms.length === 0 ? '💎 今すぐ活性ポケット拡張' : '🔒 原子不足'}</button>` : `<button id="btn-co-unlock-holo" class="action-btn btn-locked" aria-disabled="true" data-lock-reason="要 Lv.65以上 ＆ Stage 6中ボス撃破">🔒 要 Lv.65 & Stage 6突破</button>`}
            </div>`
         : '';
 
@@ -956,6 +988,16 @@
       const coUnlockBtn = document.getElementById('btn-co-unlock-holo');
       if (coUnlockBtn) {
         coUnlockBtn.onclick = () => {
+          if (!canUnlockHolo) {
+            const miss = [];
+            if ((p.level || 1) < LEVEL_LOCKS.COENZYME.level) miss.push(`Lv.${LEVEL_LOCKS.COENZYME.level}以上（現在 Lv.${p.level || 1}）`);
+            if (!stage6Ok) miss.push('Stage 6（ミトコンドリア内膜）中ボス撃破');
+            const msg = `⚠️ 条件未達（活性ポケット拡張）：${miss.join(' ＆ ')} が必要です`;
+            ctx.audio.playCancel();
+            ctx.toast(msg, 'rose');
+            ctx.pushChatLog(msg, 'warn');
+            return;
+          }
           if (missingHoloAtoms.length > 0) {
             const msg = `⚠️ 原子不足（ホロ酵素化）：${missingHoloAtoms.join('、')} が足りません`;
             ctx.audio.playCancel();
@@ -1302,7 +1344,8 @@
 
       const cardsHtml = AA.WORLD.STAGE_ORDER.map((s) => {
         const isCur = p.areaId === s.id;
-        const isUnlocked = unlocked.includes(s.stage);
+        const isUnlocked = unlocked.includes(s.stage) || Boolean(s.testWarpable);
+        const isTestPreview = Boolean(s.testWarpable) && !unlocked.includes(s.stage);
         const cleared = Boolean(p.flags && p.flags[s.clearFlag]);
 
         const badgeHtml = isCur
@@ -1310,7 +1353,9 @@
           : isUnlocked
             ? cleared
               ? '<span class="quest-badge done">制覇済</span>'
-              : '<span class="quest-badge active">解放済</span>'
+              : isTestPreview
+                ? '<span class="quest-badge active">🧪 第2部テスト転移可</span>'
+                : '<span class="quest-badge active">解放済</span>'
             : '<span class="quest-badge locked">🔒 未到達</span>';
 
         const btnHtml = isCur
@@ -1324,7 +1369,7 @@
           : '<div class="warp-card-meta" style="color:#94a3b8;">🔒 未到達（前のステージのゲートから到達すると解放）</div>';
 
         return `
-          <div class="warp-card ${isCur ? 'current' : ''} ${!isUnlocked ? 'locked' : ''}">
+          <div class="warp-card ${s.part2 ? 'part2' : ''} ${isCur ? 'current' : ''} ${!isUnlocked ? 'locked' : ''}">
             <div class="warp-card-top">
               <div class="warp-card-title" style="color:${isUnlocked ? s.color : '#94a3b8'};">
                 Stage ${s.stage}：${s.name}

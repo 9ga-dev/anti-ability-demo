@@ -148,6 +148,22 @@
     return g;
   }
 
+  function buildStage9Map() {
+    const g = createGrid(0, 1);
+    fillRect(g, 2, 9, 6, 8, 2);   // 塩基の海 入口安全地帯
+    // 広い回避アクション用の開放的なヌクレオチド・プール（小さな障害物柱のみ配置）
+    fillRect(g, 11, 3, 2, 4, 1);
+    fillRect(g, 11, 19, 2, 4, 1);
+    fillRect(g, 20, 4, 2, 3, 1);
+    fillRect(g, 20, 19, 2, 3, 1);
+    // 装飾・環境アクセント（端に小さく配置してAoE回避の邪魔をしない）
+    fillRect(g, 14, 2, 5, 3, 6);  // 酸性ヌクレオチド溜まり
+    fillRect(g, 14, 21, 5, 3, 7); // 塩基性ヌクレオチド溜まり
+    fillRect(g, 10, 11, 13, 4, 3); // 塩基回廊
+    fillRect(g, 24, 5, 10, 16, 4); // 一本鎖DNA リアルタイムボス決戦海域
+    return g;
+  }
+
   const EM = AA.DATA.ENEMY_MASTER;
 
   /** 全8ステージ接続リスト（Mキー全体マップ表示用） */
@@ -160,6 +176,7 @@
     { id: 'MITOCHONDRIA', stage: 6, name: 'ミトコンドリア内膜', levelRange: 'Lv.61〜72', recLv: 70, tier: 'μmol上位', aminoTheme: '電子伝達レーザー＆ホロ酵素準備', clearFlag: 's6_cleared', color: '#60a5fa' },
     { id: 'NUCLEAR_PORE', stage: 7, name: '核膜孔の回廊', levelRange: 'Lv.73〜84', recLv: 80, tier: 'mmol帯', aminoTheme: '芳香族・分岐鎖＆Tier 3完成', clearFlag: 's7_cleared', color: '#a78bfa' },
     { id: 'ACTIVE_SITE', stage: 8, name: '活性中心の深淵', levelRange: 'Lv.85〜95', recLv: 90, tier: 'mmol最終', aminoTheme: 'ホロ酵素最終決戦', clearFlag: 'game_cleared', color: '#fb7185' },
+    { id: 'NUCLEOTIDE_SEA', stage: 9, name: '塩基の海（ヌクレオチド・プール）', levelRange: 'Lv.100〜125', recLv: 122, tier: '第2部・入口 (LIMIT BREAK)', aminoTheme: '塩基A/T/G/C/U群れ＆リアルタイム確定即死AoE', clearFlag: 's9_cleared', part2: true, testWarpable: true, color: '#00f5d4' },
   ];
 
   const AREAS = {
@@ -232,7 +249,7 @@
       ],
       objects: [
         { id: 'obj_ch2_reagent', isChest: true, name: '小胞体の試薬小胞', x: 14.5 * TILE, y: 19.5 * TILE, color: '#38bdf8', atoms: { C: 6, H: 8, O: 5, N: 5, S: 3 }, questItem: 'coenzyme_shard', text: '小胞体の試薬小胞から原子とレア素材『補酵素の欠片』を発見した！' },
-        { id: 'obj_ch2_calcium', isChest: true, name: 'カルシウム貯蔵封入体', x: 22.5 * TILE, y: 21.5 * TILE, color: '#60a5fa', atoms: { C: 4, H: 4, O: 4, N: 3, S: 2 }, coenzyme: 'CA_ION', text: '封入体から金属イオン補酵素『カルシウムイオン（Ca²⁺）』を入手した！' },
+        { id: 'obj_ch2_calcium', isChest: true, name: '小胞体の保護封入体', x: 22.5 * TILE, y: 21.5 * TILE, color: '#60a5fa', atoms: { C: 6, H: 6, O: 5, N: 4, S: 3 }, item: 'MOLECULAR_CHAPERONE', text: '封入体から『分子シャペロン』と硫黄を含む原子群を入手した！' },
         { id: 'chest_s3_insulin', isChest: true, name: '熱圏の封入体：インスリン設計図', x: 21.5 * TILE, y: 3.5 * TILE, color: '#fde047', atoms: { C: 6, H: 8, O: 5, N: 4, S: 4 }, secretRecipe: 'INSULIN', item: 'MOLECULAR_CHAPERONE', text: '高熱ストレス地帯の奥で隠しレシピ設計図『インスリン（Insulin）』と分子シャペロンを発見した！' },
       ],
       bossTrigger: { bossId: 'BOSS_CH2', x: 31.0 * TILE, y: 12.5 * TILE, radius: 32 },
@@ -287,7 +304,7 @@
       ],
       objects: [
         { id: 'obj_ch3_reagent', isChest: true, name: 'ゴルジ体の糖鎖試薬小胞', x: 18.5 * TILE, y: 20.5 * TILE, color: '#a78bfa', atoms: { C: 8, H: 10, O: 7, N: 6, S: 4 }, questItem: 'coenzyme_shard', text: '強アルカリ沼の試薬小胞から『補酵素の欠片』と原子を発見した！' },
-        { id: 'obj_ch3_magnesium', isChest: true, name: 'マグネシウム結晶封入体', x: 15.5 * TILE, y: 4.5 * TILE, color: '#34d399', atoms: { C: 6, H: 8, O: 5, N: 5, S: 3 }, coenzyme: 'MG_ION', text: '結晶封入体から制限酵素＆Taq必須イオン『マグネシウムイオン（Mg²⁺）』を入手した！' },
+        { id: 'obj_ch3_magnesium', isChest: true, name: 'ゴルジ体の精製封入体', x: 15.5 * TILE, y: 4.5 * TILE, color: '#34d399', atoms: { C: 8, H: 10, O: 6, N: 6, S: 4 }, item: 'PROTEASE_INHIBITOR', text: '精製封入体から『プロテアーゼ阻害薬』と豊富な原子群を入手した！' },
         { id: 'obj_ch3_catalyst', isChest: true, name: '精製触媒小胞', x: 29.5 * TILE, y: 21.5 * TILE, color: '#fbbf24', atoms: { C: 6, H: 6, O: 4, N: 6, S: 3 }, item: 'CATALYST_BOOST', text: '精製触媒小胞から『触媒オーバードライブ』を入手した！' },
       ],
       bossTrigger: { bossId: 'BOSS_CH3', x: 30.0 * TILE, y: 8.0 * TILE, radius: 34 },
@@ -310,12 +327,12 @@
       grid: buildStage6Map(),
       safeZone: { x0: 1, y0: 8, x1: 9, y1: 18 },
       npcs: [
-        { id: 's6_guide', name: '電子伝達ガイド分子', role: 'レーザー回避＆Lv.65ホロ酵素化ガイド', x: 5.5 * TILE, y: 10.5 * TILE, color: '#60a5fa', icon: 'e⁻', onInteract: 's6_guide' },
+        { id: 's6_guide', name: '電子伝達ガイド分子', role: 'レーザー回避＆Lv.65＆Stage6突破ホロ酵素ガイド', x: 5.5 * TILE, y: 10.5 * TILE, color: '#60a5fa', icon: 'e⁻', onInteract: 's6_guide' },
         { id: 'atp_spirit_s6', name: 'ATPの精霊（内膜）', role: 'HP・ATP・pH全回復', x: 5.5 * TILE, y: 15.5 * TILE, color: '#38bdf8', icon: '⚡', onInteract: 'atp_heal' },
       ],
       objects: [
         { id: 'chest_s6_taq', isChest: true, name: '高熱封入体：Taqポリメラーゼ設計図', x: 15.5 * TILE, y: 4.5 * TILE, color: '#fb923c', atoms: { C: 10, H: 12, O: 8, N: 8, S: 4 }, secretRecipe: 'TAQ_POLYMERASE', item: 'BUFFER_SOLUTION', text: '高熱クリステの奥で隠しレシピ設計図『タキポリメラーゼ（Taq）』を発見した！高熱ストレスを完全無効化する伝説酵素だ！' },
-        { id: 'chest_s6_boost', isChest: true, name: '内膜の高圧ATP小胞', x: 15.5 * TILE, y: 21.5 * TILE, color: '#38bdf8', atoms: { C: 8, H: 10, O: 8, N: 8, S: 4 }, item: 'CATALYST_BOOST', text: '高粘度フィールドの奥で『触媒オーバードライブ』と原子を入手した！' },
+        { id: 'chest_s6_boost', isChest: true, name: '内膜のマグネシウム結晶小胞', x: 15.5 * TILE, y: 21.5 * TILE, color: '#34d399', atoms: { C: 8, H: 10, O: 8, N: 8, S: 4 }, coenzyme: 'MG_ION', item: 'CATALYST_BOOST', text: '高粘度フィールドの奥で制限酵素＆Taq必須イオン『マグネシウムイオン（Mg²⁺）』と『触媒オーバードライブ』を入手した！' },
       ],
       bossTrigger: { bossId: 'BOSS_S6', x: 31.0 * TILE, y: 12.5 * TILE, radius: 34 },
       portals: [
@@ -342,7 +359,7 @@
       ],
       objects: [
         { id: 'chest_s7_luciferase', isChest: true, name: '発光封入体：ルシフェラーゼ設計図', x: 24.5 * TILE, y: 5.5 * TILE, color: '#fde047', atoms: { C: 10, H: 12, O: 8, N: 8, S: 5 }, secretRecipe: 'LUCIFERASE', item: 'ATP_CAPSULE', text: '強アルカリ帯の奥で隠しレシピ設計図『ルシフェラーゼ（生物発光酵素）』を発見した！光属性追加ダメージ＆必中閃光が解放できる！' },
-        { id: 'chest_s7_inhibitor', isChest: true, name: '核膜孔の試薬小胞', x: 24.5 * TILE, y: 19.5 * TILE, color: '#6ee7b7', atoms: { C: 10, H: 10, O: 8, N: 8, S: 4 }, item: 'PROTEASE_INHIBITOR', text: '試薬小胞から『プロテアーゼ阻害薬』と大量原子を入手した！' },
+        { id: 'chest_s7_inhibitor', isChest: true, name: '核膜孔のカルシウム試薬小胞', x: 24.5 * TILE, y: 19.5 * TILE, color: '#60a5fa', atoms: { C: 10, H: 10, O: 8, N: 8, S: 4 }, coenzyme: 'CA_ION', item: 'PROTEASE_INHIBITOR', text: '試薬小胞から補酵素『カルシウムイオン（Ca²⁺）』と『プロテアーゼ阻害薬』を入手した！' },
       ],
       bossTrigger: { bossId: 'BOSS_S7', x: 31.0 * TILE, y: 12.5 * TILE, radius: 34 },
       portals: [
@@ -374,6 +391,7 @@
       bossTrigger: { bossId: 'BOSS_CH4', x: 30.5 * TILE, y: 12.5 * TILE, radius: 38 },
       portals: [
         { x: 1.8 * TILE, y: 12.5 * TILE, targetArea: 'NUCLEAR_PORE', targetX: 32.5 * TILE, targetY: 12.5 * TILE, requiredFlag: null, label: '◀ Stage 7：核膜孔の回廊 (Lv.73〜84)' },
+        { x: 34.2 * TILE, y: 12.5 * TILE, targetArea: 'NUCLEOTIDE_SEA', targetX: 4.5 * TILE, targetY: 12.5 * TILE, requiredFlag: 'game_cleared', label: 'Stage 9：塩基の海【第2部開幕】 ▶', lockedMsg: '第2部ゲート封鎖中！Stage 8 ラスボス『不可逆的阻害剤 Ω』を撃破すると開通します（ワープ一覧からもテスト転移可能）。' },
       ],
       mobTemplates: [
         { ...EM.s8_heavy_hg, spawnRect: { x0: 12, y0: 9, x1: 18, y1: 16 } },
@@ -381,6 +399,36 @@
         { ...EM.s8_heavy_pb, spawnRect: { x0: 19, y0: 15, x1: 25, y1: 22 } },
       ],
       mobCount: 9,
+    },
+
+    NUCLEOTIDE_SEA: {
+      id: 'NUCLEOTIDE_SEA', stage: 9, chapter: 9, part2: true,
+      name: 'Stage 9：塩基の海（ヌクレオチド・プール）', levelRange: 'Lv.100〜125', tier: '第2部・入口 (LIMIT BREAK)',
+      safeSpawn: { x: 4.5 * TILE, y: 12.5 * TILE },
+      palette: { floor: '#04101e', floorAccent: '#071a30', safe: '#082538', wall: '#0f3659', wallTop: '#00f5d4', altar: '#111636', decor: '#0a2440' },
+      grid: buildStage9Map(),
+      safeZone: { x0: 1, y0: 8, x1: 9, y1: 18 },
+      npcs: [
+        { id: 'nucleotide_observer', name: '核酸の観測者', role: '第2部・塩基対合＆即死AoE回避ガイド', x: 5.5 * TILE, y: 10.5 * TILE, color: '#00f5d4', icon: 'DNA', onInteract: 'nucleotide_observer' },
+        { id: 'atp_spirit_s9', name: 'ATPの精霊（塩基海）', role: '全回復＆pH 7.4 ホメオスタシス', x: 5.5 * TILE, y: 15.5 * TILE, color: '#38bdf8', icon: '⚡', onInteract: 'atp_heal' },
+      ],
+      objects: [
+        { id: 'chest_s9_pool_a', isChest: true, name: '高純度リン酸小胞', x: 16.5 * TILE, y: 3.5 * TILE, color: '#38bdf8', atoms: { C: 18, H: 20, O: 16, N: 18, S: 8 }, item: 'MOLECULAR_CHAPERONE', text: '第2部・塩基の海のリン酸小胞から大量の原子群と『分子シャペロン』を回収した！' },
+        { id: 'chest_s9_pool_b', isChest: true, name: '相補緩衝カプセル', x: 16.5 * TILE, y: 22.5 * TILE, color: '#c084fc', atoms: { C: 18, H: 20, O: 16, N: 18, S: 8 }, item: 'BUFFER_SOLUTION', text: '相補緩衝カプセルから大量の原子群と『安定化バッファー』を入手した！' },
+      ],
+      bossTrigger: null, // 第2部はターン制ではなくフィールド上でリアルタイム・ボス戦！
+      fieldBossTemplate: { ...EM.s9_ssdna_boss, spawnX: 29.5 * TILE, spawnY: 12.5 * TILE },
+      portals: [
+        { x: 1.8 * TILE, y: 12.5 * TILE, targetArea: 'ACTIVE_SITE', targetX: 32.5 * TILE, targetY: 12.5 * TILE, requiredFlag: null, label: '◀ Stage 8：活性中心の深淵 (Lv.85〜95)' },
+      ],
+      mobTemplates: [
+        { ...EM.s9_adenine, spawnRect: { x0: 10, y0: 6, x1: 18, y1: 13 } },
+        { ...EM.s9_thymine, spawnRect: { x0: 11, y0: 7, x1: 19, y1: 14 } },
+        { ...EM.s9_guanine, spawnRect: { x0: 14, y0: 12, x1: 22, y1: 20 } },
+        { ...EM.s9_cytosine, spawnRect: { x0: 15, y0: 13, x1: 23, y1: 20 } },
+        { ...EM.s9_uracil, spawnRect: { x0: 18, y0: 6, x1: 24, y1: 15 } },
+      ],
+      mobCount: 10,
     },
   };
 

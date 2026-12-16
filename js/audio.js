@@ -129,6 +129,16 @@
       const notes = [392, 523, 659, 784, 1046, 1318];
       notes.forEach((f, idx) => this.tone(f, 0.11, 'triangle', 0.075, idx * 0.042, f * 1.12));
     }
+
+    playAoeWarning() {
+      this.tone(880, 0.09, 'sawtooth', 0.075, 0, 620);
+      this.tone(980, 0.11, 'sawtooth', 0.08, 0.13, 680);
+    }
+
+    playAoeDetonate() {
+      this.tone(150, 0.28, 'sawtooth', 0.12, 0, 42);
+      this.tone(520, 0.16, 'square', 0.08, 0.03, 95);
+    }
   }
 
   AA.RetroAudio = RetroAudio;

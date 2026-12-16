@@ -20,6 +20,9 @@
 * {
   box-sizing: border-box;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html, body {
@@ -27,25 +30,39 @@ html, body {
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   background: radial-gradient(circle at 50% 35%, #0b2430 0%, #03090d 75%);
   color: var(--text-main);
   font-family: var(--font-sans);
+  overflow: hidden;
+  touch-action: none;
+  overscroll-behavior: none;
+  position: fixed;
+  inset: 0;
+}
+
+#viewport-stage {
+  width: 100%;
+  height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
 
 #game-shell {
   position: relative;
   width: 960px;
   height: 600px;
-  max-width: 100vw;
-  max-height: 100vh;
+  flex-shrink: 0;
   border-radius: 14px;
   overflow: hidden;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78), 0 0 0 2px rgba(0, 245, 212, 0.35);
   background: var(--bg-deep);
+  transform: scale(var(--shell-scale, 1));
+  transform-origin: center center;
+  touch-action: none;
 }
 
 #game-canvas {
@@ -132,7 +149,7 @@ html, body {
 
 #hud-right {
   right: 8px;
-  width: 256px;
+  width: 282px;
 }
 
 .hud-header-row {
@@ -337,7 +354,21 @@ html, body {
 
 .hud-btn-group {
   display: flex;
-  gap: 5px;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.hud-top-actions .mini-btn {
+  padding: 3px 6px;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+#btn-vpad-toggle.vpad-on {
+  background: rgba(14, 116, 144, 0.92);
+  border-color: #38bdf8;
+  color: #e0f2fe;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.45);
 }
 
 .mini-btn {
@@ -777,6 +808,13 @@ html, body {
   border-color: #00f5d4;
   background: rgba(10, 48, 58, 0.92);
   box-shadow: 0 0 12px rgba(0, 245, 212, 0.25);
+}
+
+.stage-node.part2,
+.warp-card.part2 {
+  grid-column: 1 / -1;
+  border-color: rgba(0, 245, 212, 0.65);
+  background: linear-gradient(135deg, rgba(6, 26, 48, 0.95), rgba(32, 14, 58, 0.92));
 }
 
 .stage-node.cleared {
@@ -1916,4 +1954,381 @@ button:focus-visible {
   font-weight: 800;
   letter-spacing: 0.04em;
   white-space: nowrap;
+}
+
+/* ============================================================
+ * タイトル画面バージョン・対応環境バッジ
+ * ============================================================ */
+.title-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 10px;
+}
+
+.version-pill,
+.platform-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.version-pill {
+  font-family: var(--font-mono);
+  background: rgba(0, 245, 212, 0.14);
+  border: 1px solid rgba(0, 245, 212, 0.55);
+  color: #6ee7b7;
+}
+
+.platform-pill {
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.52);
+  color: #bae6fd;
+}
+
+/* ============================================================
+ * モバイル・タブレット向けスクロール許可・誤操作防止・タッチ最適化
+ * ============================================================ */
+.menu-content,
+.battle-log,
+.battle-sub-list,
+.world-stage-grid,
+.howto-box {
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+body.is-touch-device .ui-cursor-layer,
+body.is-touch-device .ui-loupe {
+  display: none !important;
+}
+
+/* 縦画面スマホで仮想パッド表示時：ゲーム画面を上寄せにしてコントローラーと被らないように配置 */
+@media (orientation: portrait) and (max-width: 900px) {
+  body.vpad-active #viewport-stage {
+    align-items: flex-start;
+    padding-top: calc(env(safe-area-inset-top, 0px) + 12px);
+  }
+}
+
+/* ============================================================
+ * バーチャルパッド（マルチタッチ仮想コントローラー）
+ * ============================================================ */
+.virtual-pad {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  pointer-events: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding:
+    12px
+    calc(16px + env(safe-area-inset-right, 0px))
+    calc(18px + env(safe-area-inset-bottom, 0px))
+    calc(16px + env(safe-area-inset-left, 0px));
+  touch-action: none;
+}
+
+.vpad-stick-zone {
+  pointer-events: auto;
+  width: 152px;
+  height: 152px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.vpad-stick-base {
+  position: relative;
+  width: 122px;
+  height: 122px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(10, 38, 52, 0.42) 0%, rgba(4, 16, 26, 0.68) 100%);
+  border: 2px solid rgba(45, 212, 191, 0.55);
+  box-shadow: 0 0 18px rgba(0, 245, 212, 0.2), inset 0 0 16px rgba(0, 245, 212, 0.14);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.vpad-stick-base.active {
+  border-color: #00f5d4;
+  box-shadow: 0 0 24px rgba(0, 245, 212, 0.5), inset 0 0 18px rgba(0, 245, 212, 0.28);
+}
+
+.vpad-stick-ring {
+  position: absolute;
+  inset: 14px;
+  border-radius: 50%;
+  border: 1px dashed rgba(125, 211, 252, 0.35);
+  pointer-events: none;
+}
+
+.vpad-stick-knob {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 32%, #6ee7b7 0%, #0d9488 60%, #064e3b 100%);
+  border: 2px solid rgba(236, 253, 245, 0.85);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55), 0 0 14px rgba(0, 245, 212, 0.6);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.vpad-actions {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  touch-action: none;
+}
+
+.vpad-utility-row {
+  display: flex;
+  gap: 8px;
+}
+
+.vpad-combat-cluster {
+  position: relative;
+  width: 196px;
+  height: 142px;
+}
+
+.vpad-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border-radius: 50%;
+  border: 2px solid rgba(45, 212, 191, 0.7);
+  background: rgba(6, 24, 34, 0.68);
+  color: #ecfdf5;
+  font-family: var(--font-sans);
+  font-weight: 800;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.48);
+  transition: transform 0.08s ease, box-shadow 0.1s ease, background 0.1s ease;
+  touch-action: none;
+  padding: 0;
+}
+
+.vpad-btn.pressed {
+  transform: scale(0.91);
+  filter: brightness(1.25);
+}
+
+.vpad-btn-ico {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.vpad-btn-sub {
+  font-size: 10px;
+  line-height: 1.05;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.vpad-mini {
+  width: 66px;
+  height: 36px;
+  border-radius: 999px;
+  flex-direction: row;
+  gap: 4px;
+  border-color: rgba(125, 211, 252, 0.58);
+  background: rgba(8, 28, 42, 0.72);
+}
+
+.vpad-mini .vpad-btn-ico {
+  font-size: 14px;
+}
+
+.vpad-mini .vpad-btn-sub {
+  font-size: 10.5px;
+}
+
+.vpad-attack {
+  position: absolute;
+  right: 2px;
+  bottom: 4px;
+  width: 74px;
+  height: 74px;
+  border-color: #2dd4bf;
+  background: radial-gradient(circle at 35% 30%, rgba(20, 184, 166, 0.72), rgba(6, 78, 59, 0.84));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55), 0 0 18px rgba(0, 245, 212, 0.42);
+}
+
+.vpad-attack .vpad-btn-ico {
+  font-size: 24px;
+}
+
+/* 第2部 AoE回避の要：高視認性＆即応答ダッシュボタン */
+.vpad-dash {
+  position: absolute;
+  left: 34px;
+  bottom: 0;
+  width: 72px;
+  height: 72px;
+  border-width: 2.5px;
+  border-color: #fbbf24;
+  background: radial-gradient(circle at 35% 30%, rgba(245, 158, 11, 0.78), rgba(120, 53, 15, 0.86));
+  color: #fef9c3;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55), 0 0 20px rgba(251, 191, 36, 0.52);
+}
+
+.vpad-dash.pressed {
+  border-color: #00f5d4;
+  background: radial-gradient(circle at 35% 30%, rgba(56, 189, 248, 0.88), rgba(14, 116, 144, 0.92));
+  box-shadow: 0 0 24px rgba(56, 189, 248, 0.8);
+}
+
+.vpad-dash.cooling {
+  opacity: 0.82;
+}
+
+.vpad-dash .vpad-btn-ico {
+  font-size: 22px;
+}
+
+.vpad-dash .vpad-btn-sub {
+  font-size: 9.5px;
+  font-weight: 900;
+}
+
+.vpad-skill {
+  position: absolute;
+  right: 20px;
+  top: 0;
+  width: 62px;
+  height: 62px;
+  border-color: #a78bfa;
+  background: radial-gradient(circle at 35% 30%, rgba(139, 92, 246, 0.72), rgba(49, 46, 129, 0.84));
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5), 0 0 14px rgba(167, 139, 250, 0.42);
+}
+
+.vpad-skill.interact-ready {
+  border-color: #34d399;
+  background: radial-gradient(circle at 35% 30%, rgba(16, 185, 129, 0.82), rgba(6, 95, 70, 0.9));
+  box-shadow: 0 0 18px rgba(52, 211, 153, 0.7);
+}
+
+/* 横向きスマホ（高さが狭い画面）向けのコンパクト調整 */
+@media (max-height: 460px) {
+  .virtual-pad {
+    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    padding-left: calc(12px + env(safe-area-inset-left, 0px));
+    padding-right: calc(12px + env(safe-area-inset-right, 0px));
+  }
+  .vpad-stick-zone {
+    width: 128px;
+    height: 128px;
+  }
+  .vpad-stick-base {
+    width: 106px;
+    height: 106px;
+  }
+  .vpad-stick-knob {
+    width: 44px;
+    height: 44px;
+  }
+  .vpad-combat-cluster {
+    width: 174px;
+    height: 124px;
+  }
+  .vpad-attack {
+    width: 64px;
+    height: 64px;
+  }
+  .vpad-dash {
+    left: 28px;
+    width: 64px;
+    height: 64px;
+  }
+  .vpad-skill {
+    width: 54px;
+    height: 54px;
+  }
+}
+
+/* 縦向きスマホ（画面下部に広い操作エリアがある場合） */
+@media (orientation: portrait) and (max-width: 720px) {
+  .virtual-pad {
+    padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+    padding-left: calc(18px + env(safe-area-inset-left, 0px));
+    padding-right: calc(18px + env(safe-area-inset-right, 0px));
+  }
+  .vpad-stick-base {
+    width: 128px;
+    height: 128px;
+    background: radial-gradient(circle, rgba(10, 38, 52, 0.62) 0%, rgba(4, 16, 26, 0.85) 100%);
+  }
+}
+
+/* ============================================================
+ * タッチデバイス／モバイル画面向け タップ判定拡大
+ * ============================================================ */
+@media (pointer: coarse), (max-width: 960px) {
+  .cmd-btn {
+    min-height: 44px;
+    padding: 8px 10px;
+  }
+  .sub-cmd-btn {
+    min-height: 44px;
+    padding: 9px 11px;
+  }
+  .menu-tab {
+    min-height: 38px;
+    padding: 8px 12px;
+    font-size: 12px;
+  }
+  .action-btn {
+    min-height: 40px;
+    padding: 8px 14px;
+    font-size: 12.5px;
+  }
+  .mini-btn {
+    min-height: 34px;
+    padding: 6px 10px;
+  }
+  .hud-top-actions .mini-btn {
+    min-height: 28px;
+    padding: 4px 7px;
+  }
+  .hotbar-slot {
+    min-height: 42px;
+    min-width: 62px;
+    padding: 5px 8px;
+  }
+  .stage-node.warpable {
+    min-height: 54px;
+    padding: 10px 12px;
+  }
+  .primary-btn,
+  .secondary-btn {
+    min-height: 44px;
+    padding: 10px 18px;
+  }
+  #btn-dialogue-next {
+    min-height: 38px;
+    padding: 7px 16px;
+  }
+  .glossary-filter-btn {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
 }

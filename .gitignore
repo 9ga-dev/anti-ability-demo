@@ -1,0 +1,6 @@
+# Local development work logs (kept locally per project rules, excluded from public repo)
+log/
+
+# OS metadata files
+.DS_Store
+Thumbs.db

@@ -32,6 +32,13 @@
         hp: bossData.maxHp,
         maxDomain: bossData.maxDomain || 120,
         domainHp: bossData.maxDomain || 120,
+        domainCutRatio: bossData.domainCutRatio || 0.5,
+        domainHardness: bossData.domainHardness || 1.0,
+        phase: 1,
+        enraged: false,
+        omegaCountdown: 0,
+        omegaStormToggle: false,
+        omegaLockCooldown: 0,
         breakTurns: 0,
         breakJustTriggered: false,
         hitFlash: 0,
@@ -61,6 +68,7 @@
       // バトル中の一時バフ・デバフ（変性状態）
       this.buffs = {
         defShieldTurns: stats.autoBarrier ? 2 : 0, // EFハンド＋Ca2+ で開幕自動バリア
+        guardActive: false,    // 防御（共有結合ガード：次ターン被ダメ55%減＆H結合断裂半減）
         regenTurns: 0,         // インスリン持続再生
         chargeReady: false,    // 疎水コア圧縮（次攻撃2.2倍）
         atkBoostTurns: 0,      // 触媒オーバードライブ
@@ -73,7 +81,10 @@
       ctx.unlockGlossary('competitive_inhibition');
 
       this.addLog(bossData.introText, 'warn');
-      this.addLog(`🛡 外殻制御ドメイン展開中（被ダメ50%カット）｜弱点：${bossData.weaknessLabel || '競合阻害'}`, 'info');
+      this.addLog(
+        `🛡 外殻制御ドメイン展開中（被ダメ${Math.round(this.boss.domainCutRatio * 100)}%カット）｜弱点：${bossData.weaknessLabel || '競合阻害'}`,
+        'info'
+      );
       if (scaleMod.isWalled) {
         this.addLog(
           `🧱 警告【単位の壁】現在 ${scaleMod.playerUnit} 帯 vs ボス ${scaleMod.enemyUnit} 帯！与ダメ95%カット(1/20)・被ダメ5倍！`,
@@ -124,7 +135,10 @@
       const banner = document.getElementById('battle-telegraph');
       if (!banner) return;
       const st = ctx ? AA.DATA.computePlayerStats(ctx.player) : null;
-      if (this.boss.telegraphing) {
+      if (this.boss.omegaCountdown > 0) {
+        banner.textContent = `☢ 警告【フェーズ2 発狂／あと${this.boss.omegaCountdown}ターン】即死級大技『不可逆・共有結合崩壊（最大HP85%＋H結合40%断裂）』詠唱中！ドメイン破壊で強制キャンセル／未破壊時は「共有結合ガード」必須！`;
+        banner.classList.remove('hidden');
+      } else if (this.boss.telegraphing) {
         banner.textContent = `⚠ 予兆：${this.boss.antiTelegraph}`;
         banner.classList.remove('hidden');
       } else if (this.unitWallAdvice) {
@@ -175,7 +189,7 @@
           {
             id: 'ANTI',
             name: '🛡 アンチアビリティ',
-            desc: '競合阻害 / 再フォールディング',
+            desc: '競合阻害 / 共有結合ガード / 再フォールディング',
             cls: 'anti',
           },
           {
@@ -291,6 +305,15 @@
         const ciCost = Math.round(10 * phMult);
         const refoldCost = Math.round(8 * phMult);
         options.push({
+          label: '🛡 共有結合ガード（防御）',
+          desc: this.boss.omegaCountdown === 1 || this.boss.telegraphing
+            ? '★ 緊急推奨！次ターン被ダメ55%軽減（大技85%→38%）＆H結合断裂半減＆ATP+8'
+            : '次ターンの被ダメ55%軽減・H結合断裂半減＆スキル封印無効＆ATP+8回復',
+          cost: 'ATP 0 (+8)',
+          disabled: false,
+          run: () => this.performPlayerAction(ctx, { type: 'COVALENT_GUARD' }),
+        });
+        options.push({
           label: '競合阻害（カウンター）',
           desc: this.boss.telegraphing
             ? '★ 予兆を打ち消し1ターン行動不能＋反撃！'
@@ -373,15 +396,17 @@
       }
 
       // 補酵素・レシピの会心＆単位スケール補正＆格上ボスレベル補正＆ドメインブレイク補正
-      const hasFAD = (p.equippedCoenzymes || []).includes('FAD');
-      const hasNAD = (p.equippedCoenzymes || []).includes('NAD_PLUS');
-      const hasZinc = (p.equippedCoenzymes || []).includes('ZINC_ION');
+      const activeCo = AA.DATA.isCoenzymeUnlocked(p) ? (p.equippedCoenzymes || []) : [];
+      const hasFAD = activeCo.includes('FAD');
+      const hasNAD = activeCo.includes('NAD_PLUS');
+      const hasZinc = activeCo.includes('ZINC_ION');
       const rawScaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, this.boss.maxHp, this.boss.recommendedUnitRank);
       const scaleMod = this.boss.noUnitWall
         ? { ...rawScaleMod, isWalled: false, dmgOutMult: 1.0, dmgInMult: 1.0 }
         : rawScaleMod;
       const lvGapMod = AA.DATA.getBossLevelGapModifiers(p.level || 1, this.boss.recommendedLv || 1);
-      const domainDamageMult = this.boss.breakTurns > 0 ? 2.0 : this.boss.domainHp > 0 ? 0.5 : 1.0;
+      const domainCut = this.boss.domainCutRatio || 0.5;
+      const domainDamageMult = this.boss.breakTurns > 0 ? 2.0 : this.boss.domainHp > 0 ? (1 - domainCut) : 1.0;
 
       const critChance = Math.min(0.75, stats.critBonus + (hasFAD ? 0.22 : 0));
       const isCrit = Math.random() < critChance;
@@ -395,17 +420,18 @@
         return Math.max(1, Math.round(baseDmg * scaleMod.dmgOutMult * lvGapMod.dmgOutMult * domainDamageMult));
       };
 
-      // 制御ドメイン破壊計算：弱点スキル・競合阻害・制限酵素で 2〜3ターン で確実にブレイク
+      // 制御ドメイン破壊計算：通常ボス2〜3T、Stage7ボス3T、ラスボスΩ 3〜4T（フェーズ2 60%外殻は制限酵素2Tで詠唱キャンセル可）
       const applyDomainHit = (baseRatio, trait = null) => {
         if (this.boss.domainHp <= 0) return;
         const weakBonus =
           trait === 'restriction' || trait === 'anti' || (trait && trait === this.boss.weakness)
             ? 1.55
             : 1.0;
-        const relPower = Math.max(0.75, Math.min(1.15, (stats.atk * 10.5) / Math.max(1, this.boss.maxHp)));
+        const relPower = Math.max(0.82, Math.min(1.15, (stats.atk * 11.5) / Math.max(1, this.boss.maxHp)));
+        const hardness = this.boss.domainHardness || 1.0;
         const dHit = Math.max(
           1,
-          Math.round(this.boss.maxDomain * baseRatio * weakBonus * relPower * scaleMod.dmgOutMult * lvGapMod.dmgOutMult)
+          Math.round(((this.boss.maxDomain * baseRatio * weakBonus * relPower) / hardness) * scaleMod.dmgOutMult * lvGapMod.dmgOutMult)
         );
         this.boss.domainHp = Math.max(0, this.boss.domainHp - dHit);
         if (this.boss.domainHp === 0) {
@@ -414,9 +440,16 @@
           this.boss.stunnedTurns = Math.max(this.boss.stunnedTurns, 2);
           this.boss.telegraphing = false;
           ctx.audio.playLevelUp();
-          this.shakeTimer = 0.42;
-          this.spawnEffect(640, 155, '#fde047', '💥 DOMAIN BREAK! 2.0x!');
-          this.addLog('💥 ドメインブレイク！ボスの外殻が弾け飛び、活性中心が露出した！（2ターン行動不能＆与ダメ2.0倍！）', 'good');
+          this.shakeTimer = 0.45;
+          if (this.boss.omegaCountdown > 0) {
+            this.boss.omegaCountdown = 0;
+            this.boss.omegaLockCooldown = 3;
+            this.spawnEffect(640, 145, '#00f5d4', '⚡ 大技詠唱キャンセル!! 2.0x!');
+            this.addLog('💥 制御ドメイン完全粉砕！『不可逆・共有結合崩壊』の即死級詠唱を強制キャンセルし、活性中心が露出した！（2ターン行動不能＆与ダメ2.0倍！）', 'good');
+          } else {
+            this.spawnEffect(640, 155, '#fde047', '💥 DOMAIN BREAK! 2.0x!');
+            this.addLog('💥 ドメインブレイク！ボスの外殻が弾け飛び、活性中心が露出した！（2ターン行動不能＆与ダメ2.0倍！）', 'good');
+          }
         }
       };
 
@@ -460,13 +493,13 @@
           this.spawnEffect(240, 320, '#6ee7b7', 'INSULIN REGEN!');
           this.addLog(`「${sk.name}」発動！HP+${formatMol(heal)}＆3ターン毎ターンHP20%持続再生！`, 'good');
         } else if (sk.type === 'light_burst') {
-          applyDomainHit(0.28, sk.trait);
+          applyDomainHit(0.29, sk.trait);
           const dmg = calcDamage(1.45 * skillBoost, true, true);
           ctx.audio.playRefold();
           this.dealBossDamage(ctx, dmg, '✨光必中!');
           this.addLog(`✨ ルシフェラーゼ「${sk.name}」！生物発光の必中会心で ${formatMol(dmg)} の大ダメージ！`, 'good');
         } else if (sk.type === 'cleave_dispel') {
-          applyDomainHit(0.38, 'restriction');
+          applyDomainHit(0.34, 'restriction');
           const dmg = calcDamage(1.85 * skillBoost, true);
           let extraMsg = '';
           if (this.boss.telegraphing) {
@@ -478,7 +511,7 @@
           this.dealBossDamage(ctx, dmg, 'GAATTC切断!');
           this.addLog(`✂ EcoRI「${sk.name}」！防御を完全切断し ${formatMol(dmg)} の超ダメージ！${extraMsg}`, 'good');
         } else if (sk.type === 'debuff_multi') {
-          applyDomainHit(0.32, 'restriction');
+          applyDomainHit(0.3, 'restriction');
           let total = 0;
           for (let h = 0; h < sk.hits; h++) {
             total += calcDamage(0.8 * skillBoost, true);
@@ -487,7 +520,7 @@
           this.dealBossDamage(ctx, total, '粘着末端2連!');
           this.addLog(`✂ 「${sk.name}」発動！2連貫通で ${formatMol(total)} ダメージ＆2ターン敵攻撃力30%ダウン！`, 'good');
         } else if (sk.type === 'multi') {
-          applyDomainHit(0.26, sk.trait);
+          applyDomainHit(0.29, sk.trait);
           let total = 0;
           for (let h = 0; h < sk.hits; h++) {
             total += calcDamage(0.55 * skillBoost, false);
@@ -501,6 +534,12 @@
           this.dealBossDamage(ctx, dmg, sk.pierce ? '防御貫通!' : '');
           this.addLog(`「${sk.name}」発動！化学反応で ${formatMol(dmg)} のダメージ！`, 'good');
         }
+      } else if (action.type === 'COVALENT_GUARD') {
+        this.buffs.guardActive = true;
+        p.atp = Math.min(stats.maxAtp, p.atp + 8);
+        ctx.audio.playRefold();
+        this.spawnEffect(240, 320, '#38bdf8', '🛡 共有結合ガード!');
+        this.addLog('🛡 共有結合ガードを展開！次ターンの被ダメージ55%軽減・H結合断裂半減＆ATP+8回復！', 'good');
       } else if (action.type === 'COMPETITIVE_INHIBITION') {
         p.atp = Math.max(0, p.atp - (action.effAtpCost || 10));
         applyDomainHit(0.26, 'anti');
@@ -614,9 +653,80 @@
       const lvGapMod = AA.DATA.getBossLevelGapModifiers(p.level || 1, this.boss.recommendedLv || 1);
       const bossAtkDebuff = this.boss.atkDebuffTurns > 0 ? 0.7 : 1.0;
       const incomingMult = scaleMod.dmgInMult * lvGapMod.dmgInMult;
+      const guardMult = this.buffs.guardActive ? 0.45 : 1.0;
+      const isOmega = this.boss.id === 'BOSS_CH4';
       const { formatMol } = AA.DATA;
 
-      if (this.boss.stunnedTurns > 0) {
+      // === ラスボス『不可逆的阻害剤 Ω』専用フェーズ2突入（HP 50%未満で発狂＋共有結合ロック詠唱） ===
+      if (isOmega && this.boss.phase === 1 && this.boss.hp > 0 && this.boss.hp < this.boss.maxHp * 0.5) {
+        this.boss.phase = 2;
+        this.boss.enraged = true;
+        this.boss.omegaCountdown = 2;
+        this.boss.domainHp = Math.round(this.boss.maxDomain * 0.6);
+        this.boss.breakTurns = 0;
+        this.boss.breakJustTriggered = false;
+        this.boss.stunnedTurns = 0;
+        this.boss.telegraphing = false;
+        this.shakeTimer = 0.55;
+        ctx.audio.playBossAlert();
+        this.spawnEffect(640, 165, '#f43f5e', '☢ PHASE 2: 共有結合ロック!');
+        this.addLog(
+          '☢ 【フェーズ2突入：共有結合ロック（不可逆的阻害モード）】不可逆的阻害剤 Ω が発狂オーラを纏った！外殻ドメイン(60%)を再展開し、2ターン後に即死級大技（最大HP85%ダメージ＋H結合40%断裂）を放つ！',
+          'warn'
+        );
+        this.addLog(
+          '💡 2ターン以内に制限酵素で制御ドメインを割り切れば詠唱を強制キャンセル！間に合わない場合は「アンチアビリティ → 共有結合ガード」＋「分子シャペロン」で耐え抜け！',
+          'info'
+        );
+      } else if (isOmega && this.boss.omegaCountdown > 0) {
+        this.boss.omegaCountdown--;
+        if (this.boss.omegaCountdown > 0) {
+          // カウントダウン中（残り1ターン）：威圧パルス攻撃＋最終警告
+          const shieldMult = this.buffs.defShieldTurns > 0 ? 0.55 : 1.0;
+          const rawPulse = this.boss.atk * bossAtkDebuff * 0.78;
+          const pulseDmg = Math.round(
+            Math.max(Math.round(stats.maxHp * 0.05), Math.round((rawPulse - stats.def * 0.45) * shieldMult * guardMult)) * incomingMult
+          );
+          p.hp = Math.max(0, p.hp - pulseDmg);
+          this.shakeTimer = 0.28;
+          ctx.audio.playBossAlert();
+          this.spawnEffect(240, 310, '#f43f5e', `ロック圧迫 -${formatMol(pulseDmg)}`);
+          this.addLog(
+            `☢ 【あと1ターン！】不可逆的阻害剤 Ω が共有結合ロックを臨界充填！（余波ダメージ ${formatMol(pulseDmg)}）次ターン即死級大技が来る！ドメインを割るか「共有結合ガード」を構えろ！`,
+            'warn'
+          );
+        } else {
+          // カウントダウン0：即死級大技『不可逆・共有結合崩壊』（最大HP85%ダメージ＋H結合40%断裂）
+          const shieldMult = this.buffs.defShieldTurns > 0 ? 0.75 : 1.0;
+          let nukeDmg = Math.round(stats.maxHp * 0.85 * guardMult * shieldMult * incomingMult);
+          nukeDmg = Math.max(1, nukeDmg);
+          p.hp = Math.max(0, p.hp - nukeDmg);
+          const tearRatio = this.buffs.guardActive ? 0.2 : 0.4;
+          const lostH = Math.max(1, Math.round(stats.maxHBonds * tearRatio));
+          p.hBonds = Math.max(0, stats.currentHBonds - lostH);
+          this.boss.omegaLockCooldown = 3;
+          this.shakeTimer = 0.58;
+          ctx.audio.playDenature();
+          this.spawnEffect(
+            240,
+            295,
+            '#ef4444',
+            this.buffs.guardActive ? `🛡ガード軽減! -${formatMol(nukeDmg)}` : `☠ 共有結合崩壊! -${formatMol(nukeDmg)}`
+          );
+          if (this.buffs.guardActive) {
+            this.addLog(
+              `🛡 共有結合ガードで即死級大技『不可逆・共有結合崩壊』を凌いだ！被ダメ ${formatMol(nukeDmg)}（H結合-${lostH}本 → 残り ${p.hBonds}/${stats.maxHBonds}）！分子シャペロンで修復しよう！`,
+              'warn'
+            );
+          } else {
+            this.buffs.denaturedTurns = 2;
+            this.addLog(
+              `☠ 不可逆的阻害剤 Ω の即死級大技『不可逆・共有結合崩壊』が炸裂！！最大HP85%級の ${formatMol(nukeDmg)} ダメージ＆水素結合 ${lostH}本（40%）断裂（残り ${p.hBonds}/${stats.maxHBonds}）！！`,
+              'warn'
+            );
+          }
+        }
+      } else if (this.boss.stunnedTurns > 0) {
         this.boss.stunnedTurns--;
         this.addLog(`${this.boss.name} は構造が破壊され、動けない！`, 'info');
       } else if (this.boss.telegraphing) {
@@ -628,7 +738,7 @@
         const resistMult = 1 - Math.min(0.15, stats.denatureResist * 0.18);
         let dmg = Math.max(
           Math.round(stats.maxHp * 0.1),
-          Math.round((rawUlt - stats.def * 0.35) * shieldMult * resistMult * heatResMult * gfpDmgMult)
+          Math.round((rawUlt - stats.def * 0.35) * shieldMult * guardMult * resistMult * heatResMult * gfpDmgMult)
         );
         dmg = Math.round(dmg * incomingMult);
 
@@ -640,7 +750,7 @@
         const heatProtected = this.boss.isHeatBoss && stats.heatImmune;
         const gfpResisted = stats.statusReduce50 && Math.random() < 0.5;
         if (!heatProtected && !gfpResisted && stats.currentHBonds > 0) {
-          const lostH = this.buffs.defShieldTurns > 0 ? 1 : 2;
+          const lostH = this.buffs.guardActive || this.buffs.defShieldTurns > 0 ? 1 : 2;
           p.hBonds = Math.max(0, stats.currentHBonds - lostH);
           this.addLog(`💥 ボスの変性衝撃で水素結合が ${lostH}本 ちぎれた！（残り ${p.hBonds}/${stats.maxHBonds}）`, 'warn');
         }
@@ -649,6 +759,8 @@
           this.addLog(`🔥 タキポリメラーゼ耐熱無敵！熱変性デバフを完全無効化した！（被ダメ ${formatMol(dmg)}）`, 'good');
         } else if (gfpResisted) {
           this.addLog(`✨ GFP 緑色蛍光（50%耐性発動）！${this.boss.name} の状態異常を弾いた！（被ダメ ${formatMol(dmg)}）`, 'good');
+        } else if (this.buffs.guardActive) {
+          this.addLog(`🛡 共有結合ガードで大技『${this.boss.antiName}』を防ぎきった！（被ダメ ${formatMol(dmg)}・スキル封印無効）`, 'good');
         } else if (this.boss.antiEffect === 'seal_skills') {
           this.buffs.skillSealedTurns = 2;
           this.addLog(`💥 ${this.boss.name} の『${this.boss.antiName}』！${formatMol(dmg)} のダメージ＆スキルが2ターン封印された！`, 'warn');
@@ -671,7 +783,7 @@
         const denaturePenalty = this.buffs.denaturedTurns > 0 ? 1.25 : 1.0;
         const raw = this.boss.atk * bossAtkDebuff * (0.94 + Math.random() * 0.12);
         const dmg = Math.round(
-          Math.max(Math.round(stats.maxHp * 0.05), Math.round((raw - stats.def * 0.45) * shieldMult * denaturePenalty)) * incomingMult
+          Math.max(Math.round(stats.maxHp * 0.05), Math.round((raw - stats.def * 0.45) * shieldMult * guardMult * denaturePenalty)) * incomingMult
         );
         p.hp = Math.max(0, p.hp - dmg);
         this.shakeTimer = 0.2;
@@ -679,12 +791,37 @@
         this.spawnEffect(240, 310, '#fda4af', scaleMod.isWalled ? `格差×5! -${formatMol(dmg)}` : `-${formatMol(dmg)}`);
         this.addLog(`${this.boss.name} の攻撃！ ${formatMol(dmg)} のダメージを受けた！`, 'warn');
 
-        if (this.turn % 3 === 2) {
+        if (!isOmega && this.turn % 3 === 2) {
+          this.boss.telegraphing = true;
+          ctx.audio.playBossAlert();
+          this.addLog(`⚠ 予兆：${this.boss.antiTelegraph}`, 'warn');
+        } else if (isOmega && this.boss.phase === 1 && this.turn % 3 === 2) {
           this.boss.telegraphing = true;
           ctx.audio.playBossAlert();
           this.addLog(`⚠ 予兆：${this.boss.antiTelegraph}`, 'warn');
         }
       }
+
+      // === ラスボス Ω フェーズ1専用ギミック：2ターン毎に環境pHを極端な強酸(5.0)／強塩基(9.2)へ強制撹乱 ===
+      if (isOmega && this.boss.phase === 1 && this.turn % 2 === 0 && p.hp > 0) {
+        this.boss.omegaStormToggle = !this.boss.omegaStormToggle;
+        const targetPh = this.boss.omegaStormToggle ? 5.0 : 9.2;
+        p.envPh = targetPh;
+        ctx.audio.playDenature();
+        this.spawnEffect(
+          480,
+          170,
+          targetPh < 7 ? '#fb7185' : '#c084fc',
+          targetPh < 7 ? '☣ プロトンストーム pH 5.0!' : '☣ アルカリサージ pH 9.2!'
+        );
+        this.addLog(
+          `☣ 【フェーズ1：プロトンストーム】不可逆的阻害剤 Ω が環境pHを ${targetPh.toFixed(1)}（${targetPh < 7 ? '強酸性' : '強塩基性'}）へ強制撹乱！pH緩衝液での立て直し、またはpI相性スキルで対抗せよ！`,
+          'warn'
+        );
+      }
+
+      // 共有結合ガードは1ターンのみ有効
+      this.buffs.guardActive = false;
 
       // 環境pH崩壊ペナルティ（正常値 7.2〜7.6 外で毎ターン最大HPの5%変性スリップダメージ）
       const postPhStatus = AA.DATA.evaluatePhStatus(p.envPh);
@@ -696,23 +833,28 @@
         this.addLog(`☣ 環境pH崩壊(${postPhStatus.ph.toFixed(1)})による変性スリップダメージ ${formatMol(phSlip)}！（pH緩衝液で中和可能）`, 'warn');
       }
 
-      // 敗北チェック
+      // 敗北チェック（現在ステージの初期地点で全快＋無敵2.8秒でリスポーン）
       if (p.hp <= 0) {
         this.phase = 'FINISHED';
         ctx.syncHud();
-        this.addLog('構造が限界に達した……！細胞質の村で再構成しよう（集めた原子や進行は失われません）。', 'warn');
+        const curArea = AA.WORLD.AREAS[p.areaId] || AA.WORLD.AREAS.CYTOPLASM;
+        this.addLog(`構造が限界に達した……！Stage ${curArea.stage} の初期地点で再フォールディングします（所持原子や進行は失われません）。`, 'warn');
         setTimeout(() => {
           const st = AA.DATA.computePlayerStats(p);
           p.hp = st.maxHp;
           p.atp = st.maxAtp;
-          p.areaId = 'CYTOPLASM';
-          p.x = 7.5 * AA.WORLD.TILE;
-          p.y = 11.5 * AA.WORLD.TILE;
+          p.hBonds = st.maxHBonds;
+          p.envPh = 7.4;
+          p.x = curArea.safeSpawn.x;
+          p.y = curArea.safeSpawn.y;
           p.trail = [];
+          p.invulnTimer = 2.8;
+          ctx.saveGame(true);
           ctx.transitionWithFade(AA.STATES.FIELD, {
-            postBattleMessage: '細胞質の村へ帰還した！メニューからリボソーム合成や構造進化をして再挑戦しよう！',
+            respawnedStage: curArea.stage,
+            postBattleMessage: `Stage ${curArea.stage} の初期地点で再構成された！装備やアイテムを整えて再挑戦しよう！`,
           });
-        }, 1500);
+        }, 1450);
         return;
       }
 
@@ -745,6 +887,19 @@
         if (this.boss.breakTurns === 0) {
           this.boss.domainHp = Math.round(this.boss.maxDomain * 0.7);
           this.addLog(`🛡 ${this.boss.name} の制御ドメインが再形成された！`, 'warn');
+        }
+      } else if (isOmega && this.boss.phase === 2 && this.boss.omegaCountdown === 0) {
+        if (this.boss.omegaLockCooldown > 0) {
+          this.boss.omegaLockCooldown--;
+        }
+        if (this.boss.omegaLockCooldown === 0) {
+          this.boss.omegaCountdown = 2;
+          this.boss.domainHp = Math.max(this.boss.domainHp, Math.round(this.boss.maxDomain * 0.6));
+          ctx.audio.playBossAlert();
+          this.addLog(
+            '☢ 【フェーズ2：共有結合ロック再詠唱】2ターン後に再び即死級大技『不可逆・共有結合崩壊（最大HP85%＋H結合40%断裂）』が来る！ドメイン破壊で阻止するか「共有結合ガード」で備えろ！',
+            'warn'
+          );
         }
       }
 
@@ -796,6 +951,10 @@
       p.atp = st.maxAtp;
 
       this.addLog(`🎉 ${this.boss.defeatText}`, 'good');
+      if (this.boss.id === 'BOSS_CH4') {
+        ctx.registerUnlockedStage(9);
+        this.addLog('🔓 [LIMIT BREAK] 第2部領域への扉が開かれた！レベル上限および生化学強化リミッターが解除された！', 'good');
+      }
       ctx.toast(`🏆 撃破: ${this.boss.name}！`, 'gold');
       ctx.saveGame(true);
 
@@ -843,10 +1002,19 @@
         g.translate((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9);
       }
 
-      // バトル背景アリーナ
+      // バトル背景アリーナ（フェーズ2発狂時は深紅×紫の臨界オーラ背景）
       const bg = g.createRadialGradient(540, 220, 40, 480, 280, 560);
-      bg.addColorStop(0, this.boss.telegraphing ? '#3b0d1f' : '#0f2938');
-      bg.addColorStop(0.65, '#07141f');
+      bg.addColorStop(
+        0,
+        this.boss.omegaCountdown > 0
+          ? '#520a24'
+          : this.boss.enraged
+            ? '#3f0c2e'
+            : this.boss.telegraphing
+              ? '#3b0d1f'
+              : '#0f2938'
+      );
+      bg.addColorStop(0.65, this.boss.enraged ? '#17071e' : '#07141f');
       bg.addColorStop(1, '#03080d');
       g.fillStyle = bg;
       g.fillRect(0, 0, 960, 600);
@@ -873,6 +1041,30 @@
       g.ellipse(640, 310, 95, 22, 0, 0, Math.PI * 2);
       g.fill();
 
+      // フェーズ2発狂オーラリング（ラスボス『不可逆的阻害剤 Ω』専用演出）
+      if (this.boss.enraged) {
+        g.save();
+        const pulseR = 104 + Math.sin(this.time * 7) * 8;
+        g.strokeStyle = this.boss.omegaCountdown > 0 ? 'rgba(244, 63, 94, 0.85)' : 'rgba(192, 132, 252, 0.65)';
+        g.lineWidth = this.boss.omegaCountdown > 0 ? 4 : 2.5;
+        g.setLineDash([10, 6]);
+        g.beginPath();
+        g.arc(640, 215, pulseR, this.time * 0.9, this.time * 0.9 + Math.PI * 2);
+        g.stroke();
+        g.setLineDash([]);
+        g.fillStyle = this.boss.omegaCountdown > 0 ? '#fda4af' : '#e879f9';
+        g.font = 'bold 12px monospace';
+        g.textAlign = 'center';
+        g.fillText(
+          this.boss.omegaCountdown > 0
+            ? `☢ PHASE 2 発狂：共有結合崩壊まで あと ${this.boss.omegaCountdown}T`
+            : '🔥 PHASE 2：不可逆的阻害モード',
+          640,
+          106
+        );
+        g.restore();
+      }
+
       AA.RIBBON.drawBossVector(
         g,
         640,
@@ -880,7 +1072,7 @@
         this.boss,
         this.time,
         1.75,
-        this.boss.telegraphing,
+        this.boss.telegraphing || this.boss.omegaCountdown > 0,
         this.boss.hitFlash,
         this.boss.breakTurns > 0
       );
@@ -923,7 +1115,7 @@
       g.fillText(
         this.boss.breakTurns > 0
           ? `💥 活性中心露出！(与ダメ2.0倍 / 残${this.boss.breakTurns}T)`
-          : `🛡 制御ドメイン (${this.boss.domainHp.toLocaleString()}/${this.boss.maxDomain.toLocaleString()}) 被ダメ50%減`,
+          : `🛡 制御ドメイン (${this.boss.domainHp.toLocaleString()}/${this.boss.maxDomain.toLocaleString()}) 被ダメ${Math.round((this.boss.domainCutRatio || 0.5) * 100)}%減`,
         barX + 12,
         barY + 52
       );
@@ -954,6 +1146,7 @@
 
       // プレイヤーバフ表示
       const badges = [];
+      if (this.buffs.guardActive) badges.push('🛡 共有結合ガード');
       if (this.buffs.defShieldTurns > 0) badges.push(`🛡 S-Sシールド(${this.buffs.defShieldTurns})`);
       if (this.buffs.chargeReady) badges.push('🔥 疎水コア圧縮(2.2x)');
       if (this.buffs.atkBoostTurns > 0) badges.push(`⚡ 触媒ブースト(${this.buffs.atkBoostTurns})`);

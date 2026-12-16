@@ -732,7 +732,17 @@
 
     ctx.save();
     if (player.invulnTimer > 0 && Math.floor(time * 18) % 2 === 0) {
-      ctx.globalAlpha = 0.45;
+      ctx.globalAlpha = 0.42;
+    }
+    if (player.invulnTimer > 1.1) {
+      // リスポーン直後の無敵保護リング
+      ctx.strokeStyle = 'rgba(0, 245, 212, 0.75)';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.arc(player.x, player.y, 26 + Math.sin(time * 10) * 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
 
     // バイオ発光オーラ（GFP達成時は鮮烈な緑蛍光！）
@@ -888,7 +898,116 @@
       ctx.fill();
     }
 
-    if (type === 'ros') {
+    if (type === 'nucleotide_base') {
+      // 第2部：核酸塩基（プリン二環 A/G・ピリミジン一環 T/C/U）＋発光塩基コード
+      const col = flash ? '#ffffff' : (mob.color || '#38bdf8');
+      const isPurine = mob.ringType === 'purine';
+      ctx.save();
+      ctx.rotate(Math.sin(time * 2.5 + mob.x * 0.02) * 0.25);
+      ctx.shadowColor = col;
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = flash ? '#ffffff' : shadeHex(col, 0.32);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.2;
+
+      // 主六員環（ピリミジン環）
+      const hexR = 13;
+      const hx = isPurine ? -4 : 0;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 - Math.PI / 6;
+        const px = hx + Math.cos(a) * hexR;
+        const py = Math.sin(a) * hexR;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // プリン塩基(A/G)は隣接する五員環（イミダゾール環）を追加描画
+      if (isPurine) {
+        ctx.beginPath();
+        const px0 = 9;
+        for (let i = 0; i < 5; i++) {
+          const a = (i / 5) * Math.PI * 2 - Math.PI / 2;
+          const px = px0 + Math.cos(a) * 8.5;
+          const py = Math.sin(a) * 8.5;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // 中央に塩基記号（A/T/G/C/U）
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 13px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(mob.baseCode || 'N', isPurine ? -2 : 0, 1);
+    } else if (type === 'ssdna_boss') {
+      // Stage 9 リアルタイムボス『オリゴヌクレオチド鎖（一本鎖DNA）』
+      const baseCols = ['#38bdf8', '#fb7185', '#34d399', '#fbbf24'];
+      const baseLetters = ['A', 'T', 'G', 'C', 'G', 'A', 'C', 'T'];
+      ctx.save();
+      // 外周エネルギーオーラ
+      const aura = ctx.createRadialGradient(0, 0, 12, 0, 0, 56);
+      aura.addColorStop(0, flash ? 'rgba(255,255,255,0.85)' : 'rgba(0, 245, 212, 0.38)');
+      aura.addColorStop(0.6, 'rgba(168, 85, 247, 0.22)');
+      aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, 56, 0, Math.PI * 2);
+      ctx.fill();
+
+      // うねる糖-リン酸主鎖（S字リボン）
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = flash ? '#ffffff' : '#00f5d4';
+      ctx.shadowColor = '#00f5d4';
+      ctx.shadowBlur = 16;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      const pts = [];
+      for (let i = 0; i < 8; i++) {
+        const t = i / 7;
+        const bx = -46 + t * 92;
+        const by = Math.sin(time * 3.4 + i * 0.9) * 18;
+        pts.push({ x: bx, y: by });
+        if (i === 0) ctx.moveTo(bx, by);
+        else ctx.lineTo(bx, by);
+      }
+      ctx.stroke();
+
+      // 各リン酸ノードから突き出すA/T/G/C塩基ペアの歯
+      ctx.shadowBlur = 8;
+      for (let i = 0; i < pts.length; i++) {
+        const pt = pts[i];
+        const dir = i % 2 === 0 ? -1 : 1;
+        const col = flash ? '#ffffff' : baseCols[i % baseCols.length];
+        const tx = pt.x;
+        const ty = pt.y + dir * 20;
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(pt.x, pt.y);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(tx, ty, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#04101e';
+        ctx.font = 'bold 9px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(baseLetters[i], tx, ty + 0.5);
+      }
+      ctx.restore();
+    } else if (type === 'ros') {
       // 1. フリーラジカル（活性酸素種）：赤く明滅する酸素コア＋紫・黄の高速不対電子
       const coreGlow = 0.72 + Math.sin(time * 12 + mob.x) * 0.28;
       ctx.save();
