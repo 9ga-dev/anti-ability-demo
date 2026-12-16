@@ -13,6 +13,9 @@
       this.attack = { active: false, timer: 0, duration: 0.24, cooldown: 0, angle: 0, reach: 54, hitIds: new Set() };
       this.dialogue = null;
       this.portalCooldown = 0.4;
+      this.hitstopTimer = 0;
+      this.shakeTimer = 0;
+      this.damageFlash = 0;
 
       const needRespawn =
         payload.introDialogue ||
@@ -25,7 +28,12 @@
         this.floatingTexts = [];
         this.particles = [];
         this.drops = [];
+        this.clearCombatEffects();
         this.spawnMobsForArea(ctx);
+      } else {
+        this.projectiles = this.projectiles || [];
+        this.enemySlashes = this.enemySlashes || [];
+        this.hazardZones = this.hazardZones || [];
       }
 
       if (payload.introDialogue) {
@@ -49,10 +57,28 @@
       ctx.syncHud();
     },
 
-    exit() {
+    exit(ctx, nextState) {
       this.keys = {};
       this.dialogue = null;
       document.getElementById('dialogue-view').classList.add('hidden');
+      // MENU 遷移時は一時停止（保持）、それ以外（BOSS_BATTLE / TITLE 等）では弾・エフェクトを完全リセット
+      if (nextState !== AA.STATES.MENU) {
+        this.clearCombatEffects();
+      }
+    },
+
+    clearCombatEffects() {
+      this.projectiles = [];
+      this.enemySlashes = [];
+      this.enemyBeams = [];
+      this.delayedAoes = [];
+      this.hazardZones = [];
+      this.phLeakRipples = [];
+      this.hitstopTimer = 0;
+      this.shakeTimer = 0;
+      this.damageFlash = 0;
+      this.phSlipTimer = 0;
+      this.heatTickTimer = 0;
     },
 
     spawnMobsForArea(ctx) {
@@ -61,6 +87,7 @@
       this.spawnedAreaId = ctx.player.areaId;
       this.mobs = [];
       this.drops = [];
+      this.clearCombatEffects();
       if (!area || !area.mobTemplates || area.mobTemplates.length === 0) return;
 
       let idSeq = 1;
@@ -95,6 +122,16 @@
           knockY: 0,
           respawnTimer: 0,
           alive: true,
+          aiState: 'idle', // idle | windup | charging | reaim
+          aiTimer: 0,
+          aiMaxTimer: 0.5,
+          activePattern: tpl.attackPatterns ? tpl.attackPatterns[0] : (tpl.aiType || 'melee'),
+          patternIdx: 0,
+          chargeStage: 0,
+          attackCooldown: 0.8 + Math.random() * 1.1,
+          aimAngle: 0,
+          chargeVx: 0,
+          chargeVy: 0,
         });
       }
     },
@@ -118,6 +155,8 @@
       document.getElementById('bottom-window').classList.remove('hidden');
       document.getElementById('field-bar-view').classList.add('hidden');
       document.getElementById('dialogue-view').classList.remove('hidden');
+      const chatEl = document.getElementById('action-chat-log');
+      if (chatEl) chatEl.classList.add('hidden');
       this.renderDialogueBox(ctx);
       ctx.audio.playTalk();
     },
@@ -158,16 +197,69 @@
       // 無敵タイマー更新
       if (player.invulnTimer > 0) player.invulnTimer = Math.max(0, player.invulnTimer - dt);
 
-      // 会話中は移動・戦闘を一時停止
-      if (this.dialogue) {
+      // 会話中・全体マップ表示中は移動・戦闘を一時停止
+      if (this.dialogue || ctx.worldMapOpen) {
         AA.RIBBON.updateChainTrail(player, this.time);
         return;
       }
 
-      // フィールドでの時間経過による ATP 回復
+      if (player.fieldAtkBoostTimer > 0) {
+        player.fieldAtkBoostTimer = Math.max(0, player.fieldAtkBoostTimer - dt);
+      }
+
+      // フィールドでの時間経過による ATP 回復 & ホメオスタシス安全地帯 / 環境ギミック床 / pHスリップ
+      const inSafeNow = AA.WORLD.isInSafeZone(area, player.x, player.y);
+      const curTile = AA.WORLD.getTileAt(area, player.x, player.y);
       if (player.atp < stats.maxAtp) {
-        const regenRate = AA.WORLD.isInSafeZone(area, player.x, player.y) ? 8 : 2.6;
+        const regenRate = inSafeNow ? 8 : 2.6;
         player.atp = Math.min(stats.maxAtp, player.atp + regenRate * dt);
+      }
+
+      if (inSafeNow) {
+        if (Math.abs((player.envPh || 7.4) - 7.4) >= 0.05) {
+          player.envPh = 7.4;
+          ctx.pushChatLog('🏡 [ホメオスタシス] 安全地帯の緩衝作用により pH 7.4 に安定化した！', 'levelup');
+        }
+        this.phSlipTimer = 0;
+        this.heatTickTimer = 0;
+      } else {
+        // 環境床 5: 高熱ストレス地帯（ヒートショック：Taqポリメラーゼで完全無効）
+        if (curTile === 5 && !stats.heatImmune) {
+          this.heatTickTimer = (this.heatTickTimer || 0) + dt;
+          if (this.heatTickTimer >= 1.15) {
+            this.heatTickTimer -= 1.15;
+            const heatDmg = Math.max(1, Math.round(stats.maxHp * 0.025 * (stats.statusReduce50 ? 0.5 : 1)));
+            if (player.hp > 1) player.hp = Math.max(1, player.hp - heatDmg);
+            this.floatingTexts.push({ x: player.x, y: player.y - 24, text: `🔥熱ストレス -${AA.DATA.formatMol(heatDmg)}`, color: '#fb923c', life: 0.85 });
+            if (stats.currentHBonds > 0 && Math.random() < 0.38 * (1 - stats.hBondResist)) {
+              player.hBonds = Math.max(0, stats.currentHBonds - 1);
+              ctx.pushChatLog(`🔥 [高熱ストレス] ヒートショックで水素結合が断裂！(残り ${player.hBonds}/${stats.maxHBonds})`, 'warn');
+            }
+          }
+        } else {
+          this.heatTickTimer = 0;
+        }
+
+        // 環境床 6: 強酸沼（pH 5.5 方向へ急落） / 7: 強アルカリ沼（pH 9.0 方向へ急上昇）
+        if (curTile === 6) {
+          player.envPh = Math.max(5.5, Math.round(((player.envPh || 7.4) - 0.48 * dt) * 100) / 100);
+        } else if (curTile === 7) {
+          player.envPh = Math.min(9.0, Math.round(((player.envPh || 7.4) + 0.48 * dt) * 100) / 100);
+        }
+
+        // pH危険域のスリップダメージ（GFPは50%軽減）
+        if (stats.phStatus.slipDamageRatio > 0) {
+          this.phSlipTimer = (this.phSlipTimer || 0) + dt;
+          if (this.phSlipTimer >= 1.0) {
+            this.phSlipTimer -= 1.0;
+            const gfpMult = stats.statusReduce50 ? 0.5 : 1.0;
+            const slip = Math.max(1, Math.round(stats.maxHp * stats.phStatus.slipDamageRatio * gfpMult));
+            if (player.hp > 1) {
+              player.hp = Math.max(1, player.hp - slip);
+              this.floatingTexts.push({ x: player.x, y: player.y - 26, text: `-${AA.DATA.formatMol(slip)} (pH)`, color: stats.phStatus.color, life: 0.85 });
+            }
+          }
+        }
       }
 
       // 移動入力
@@ -180,12 +272,17 @@
 
       const isMoving = mx !== 0 || my !== 0;
       let speed = stats.moveSpeed;
+      // 環境床 8: 高粘度・ATP消費フィールド（移動速度×0.68＋移動中ATP消費）
+      if (curTile === 8) {
+        speed *= 0.68;
+        if (isMoving) player.atp = Math.max(0, player.atp - 4.5 * dt);
+      }
 
-      // Shift ダッシュ（ATP 微消費）
+      // Shift ダッシュ（ATP 微消費、pH異常時は消費増加）
       const dashing = (this.keys.ShiftLeft || this.keys.ShiftRight) && isMoving && player.atp > 1;
       if (dashing) {
         speed *= 1.55;
-        player.atp = Math.max(0, player.atp - 9.5 * dt);
+        player.atp = Math.max(0, player.atp - 9.5 * stats.phStatus.atpCostMult * dt);
         if (Math.random() < 0.45) {
           this.particles.push({
             x: player.x,
@@ -241,8 +338,19 @@
         }
       }
 
-      // 雑魚敵 AI 更新
+      // 被弾時のヒットストップ・シェイク・赤フラッシュ更新
+      if (this.shakeTimer > 0) this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+      if (this.damageFlash > 0) this.damageFlash = Math.max(0, this.damageFlash - dt);
+      if (this.hitstopTimer > 0) {
+        this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+        return;
+      }
+
+      // 雑魚敵 AI 更新（近距離・遠距離・突進）
       this.updateMobs(ctx, area, stats, dt);
+
+      // 敵プロジェクタイル・斬撃・毒霧フィールドの更新
+      this.updateProjectilesAndHazards(ctx, area, stats, dt);
 
       // ドロップ原子粒子の磁気吸い寄せ＆回収
       this.updateDrops(ctx, dt);
@@ -274,6 +382,46 @@
 
     checkMeleeHits(ctx, stats) {
       const player = ctx.player;
+
+      // 1. 自分のリボン攻撃で敵の弾丸（deflectable）を打ち消すアクション！
+      for (let i = this.projectiles.length - 1; i >= 0; i--) {
+        const proj = this.projectiles[i];
+        if (!proj.deflectable) continue;
+        const dx = proj.x - player.x;
+        const dy = proj.y - player.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > this.attack.reach + proj.radius + 8) continue;
+
+        let diff = Math.atan2(dy, dx) - this.attack.angle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        if (Math.abs(diff) <= 1.3 || dist < 24) {
+          this.projectiles.splice(i, 1);
+          ctx.audio.playDeflect();
+          this.floatingTexts.push({
+            x: proj.x,
+            y: proj.y - 10,
+            text: '⚡弾き返し!',
+            color: '#00f5d4',
+            life: 0.65,
+          });
+          for (let k = 0; k < 6; k++) {
+            const a = Math.random() * Math.PI * 2;
+            this.particles.push({
+              x: proj.x,
+              y: proj.y,
+              vx: Math.cos(a) * 90,
+              vy: Math.sin(a) * 90,
+              life: 0.25,
+              maxLife: 0.25,
+              r: 2.8,
+              color: '#7dd3fc',
+            });
+          }
+        }
+      }
+
+      // 2. 雑魚敵へのヒット判定
       for (const mob of this.mobs) {
         if (!mob.alive || this.attack.hitIds.has(mob.id)) continue;
         const dx = mob.x - player.x;
@@ -290,7 +438,8 @@
           this.attack.hitIds.add(mob.id);
           const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, mob.maxHp);
           const isCrit = Math.random() < stats.critBonus;
-          let rawDmg = stats.atk * (0.9 + Math.random() * 0.22) * (isCrit ? 1.45 : 1.0);
+          const boostMult = player.fieldAtkBoostTimer > 0 ? 1.3 : 1.0;
+          let rawDmg = stats.atk * boostMult * (0.9 + Math.random() * 0.22) * (isCrit ? 1.45 : 1.0);
           rawDmg *= scaleMod.dmgOutMult;
           const dmg = Math.max(1, Math.round(rawDmg));
           mob.hp -= dmg;
@@ -313,6 +462,13 @@
 
           if (scaleMod.isWalled) {
             ctx.setFieldLog(`⚠ 単位の壁（自分:${scaleMod.playerUnit} < 敵:${scaleMod.enemyUnit}）与ダメ1/100！レシピや進化で桁を上げよう！`);
+            if (!this._lastWallWarn || this.time - this._lastWallWarn > 2.2) {
+              this._lastWallWarn = this.time;
+              ctx.pushChatLog(
+                `⚠️ [警告] 単位ランク差 (${scaleMod.playerUnit} < ${scaleMod.enemyUnit}) によりダメージが 1/100 に激減している！`,
+                'warn'
+              );
+            }
           }
 
           for (let k = 0; k < 7; k++) {
@@ -332,7 +488,8 @@
           if (mob.hp <= 0) {
             mob.alive = false;
             mob.respawnTimer = 11.0;
-            this.spawnAtomDrops(mob);
+            this.spawnMobDrops(mob);
+            this.tryTriggerMalignantLeak(ctx, mob);
             player.atp = Math.min(stats.maxAtp, player.atp + 5);
 
             // レベル差EXP制限（|プレイヤーLv - 敵Lv| >= 10 で EXP = 0）
@@ -346,14 +503,21 @@
                 color: '#a7f3d0',
                 life: 0.95,
               });
+              ctx.pushChatLog(
+                `⚔️ [討伐] ${mob.name} (Lv.${mob.level}) を分解した！ (+${expRes.exp} EXP)`,
+                'kill'
+              );
               if (lvUps > 0) {
                 const newSt = AA.DATA.computePlayerStats(player);
                 player.hp = newSt.maxHp;
                 player.atp = newSt.maxAtp;
                 ctx.audio.playLevelUp();
-                ctx.toast(`⬆ LEVEL UP! Lv.${player.level} に成長した！`, 'gold');
+                ctx.pushChatLog(
+                  `🎉 [LEVEL UP] Lv.${player.level} に到達！基礎ステータスが上昇した`,
+                  'levelup'
+                );
               }
-              ctx.setFieldLog(`${mob.name}(Lv.${mob.level})を分解！ +${expRes.exp} EXP & 原子ドロップ！`);
+              ctx.setFieldLog(`${mob.name}(Lv.${mob.level})を分解！ +${expRes.exp} EXP`);
             } else {
               const reasonText = expRes.reason === 'MAX_LEVEL' ? 'Lv MAX' : 'Lv差10+でEXP 0';
               this.floatingTexts.push({
@@ -363,23 +527,45 @@
                 color: '#94a3b8',
                 life: 0.95,
               });
-              ctx.setFieldLog(`${mob.name}(Lv.${mob.level})を分解！（${reasonText}・原子はドロップ）`);
+              ctx.pushChatLog(
+                `⚔️ [討伐] ${mob.name} (Lv.${mob.level}) を分解した！ (${reasonText})`,
+                'kill'
+              );
+              ctx.setFieldLog(`${mob.name}(Lv.${mob.level})を分解！（${reasonText}）`);
             }
           }
         }
       }
     },
 
-    spawnAtomDrops(mob) {
-      const { ATOMS } = AA.DATA;
-      for (const [sym, count] of Object.entries(mob.drops)) {
-        if (!count || count <= 0) continue;
+    spawnMobDrops(mob) {
+      const { ATOMS, ITEMS, MATERIALS, COENZYMES, rollEnemyDrops } = AA.DATA;
+      const rolled = rollEnemyDrops(mob);
+      for (const entry of rolled) {
         const a = Math.random() * Math.PI * 2;
-        const sp = 28 + Math.random() * 35;
+        const sp = 30 + Math.random() * 40;
+        let color = '#67e8f9';
+        let symbol = '◆';
+        if (entry.kind === 'atom') {
+          color = ATOMS[entry.id]?.color || '#cbd5e1';
+          symbol = entry.id;
+        } else if (entry.kind === 'coenzyme') {
+          color = COENZYMES[entry.id]?.color || '#fde047';
+          symbol = '★';
+        } else if (entry.kind === 'material') {
+          color = MATERIALS[entry.id]?.color || '#f472b6';
+          symbol = entry.isRare ? '★' : '◆';
+        } else if (entry.kind === 'item') {
+          color = entry.isRare ? '#fde047' : '#38bdf8';
+          symbol = entry.isRare ? '★' : '💊';
+        }
         this.drops.push({
-          symbol: sym,
-          amount: count,
-          color: ATOMS[sym].color,
+          kind: entry.kind,
+          id: entry.id,
+          symbol,
+          amount: entry.amount,
+          isRare: entry.isRare,
+          color,
           x: mob.x + Math.cos(a) * 10,
           y: mob.y + Math.sin(a) * 10,
           vx: Math.cos(a) * sp,
@@ -389,9 +575,296 @@
       }
     },
 
+    /** 敵撃破時の低確率（18%）悪性物質リークによる周辺pH崩壊ギミック */
+    tryTriggerMalignantLeak(ctx, mob) {
+      const dangerousTypes = ['ros', 'proton', 'protease', 'lipid_mutant', 'heavy_metal'];
+      if (!dangerousTypes.includes(mob.visualType)) return;
+      if (Math.random() > 0.18) return;
+
+      const p = ctx.player;
+      const isAlkaline = mob.visualType === 'protease';
+      const delta = (0.9 + Math.random() * 0.35) * (isAlkaline ? 1 : -1);
+      const nextPh = Math.round(Math.max(5.2, Math.min(9.4, (p.envPh || 7.4) + delta)) * 10) / 10;
+      p.envPh = nextPh;
+
+      if (!this.phLeakRipples) this.phLeakRipples = [];
+      this.phLeakRipples.push({
+        x: mob.x,
+        y: mob.y,
+        radius: 10,
+        maxRadius: 95,
+        color: isAlkaline ? '#c084fc' : '#fb7185',
+        life: 1.4,
+        maxLife: 1.4,
+      });
+
+      ctx.audio.playDenature();
+      const sideText = isAlkaline ? '塩基性' : '酸性';
+      const causeText = isAlkaline ? 'アミン分解産物' : 'プロトン・酸性物質';
+      ctx.pushChatLog(
+        `☣️ [環境異常] 悪性物質（${causeText}）が漏出！周辺pHが ${nextPh.toFixed(1)}（${sideText}）に傾いた！`,
+        'warn'
+      );
+    },
+
+    /**
+     * プレイヤー被弾の統一処理（単位格差10倍・ラジカル軽減・水素結合断裂・ヒットストップ・画面シェイク）
+     */
+    applyPlayerFieldDamage(ctx, source, stats, mult = 1.0, tag = '') {
+      const player = ctx.player;
+      if (player.invulnTimer > 0) return false;
+
+      const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, source.maxHp || stats.maxHp);
+      let rawIn = Math.max(1, (source.atk || 20) * mult - stats.def * 0.32);
+      if (source.isRadical && stats.radicalReduce > 0) {
+        rawIn *= 1 - stats.radicalReduce;
+      }
+      const dmg = Math.max(1, Math.round(rawIn * scaleMod.dmgInMult));
+
+      player.hp = Math.max(1, player.hp - dmg);
+      player.invulnTimer = 0.95;
+      this.hitstopTimer = 0.08;
+      this.shakeTimer = 0.24;
+      this.damageFlash = 0.22;
+      ctx.audio.playDamage();
+
+      // 被弾による水素結合（H-bond）断裂判定（コラーゲン耐性・GFP 50%軽減を反映）
+      if (stats.currentHBonds > 0) {
+        const heavyHit = dmg >= stats.maxHp * 0.14 || source.isRadical || mult >= 1.25;
+        const baseBreakChance = heavyHit ? 0.44 : 0.26;
+        const gfpMult = stats.statusReduce50 ? 0.5 : 1.0;
+        const effChance = baseBreakChance * (1 - stats.denatureResist * 0.45) * (1 - stats.hBondResist) * gfpMult;
+        if (Math.random() < effChance) {
+          const lost = scaleMod.isWalled || dmg >= stats.maxHp * 0.3 ? 2 : 1;
+          player.hBonds = Math.max(0, stats.currentHBonds - lost);
+          ctx.pushChatLog(
+            `💥 [構造損傷] 水素結合がちぎれた！（残り結合: ${player.hBonds}/${stats.maxHBonds}）`,
+            'warn'
+          );
+          this.floatingTexts.push({
+            x: player.x,
+            y: player.y - 36,
+            text: `💥H結合 -${lost}`,
+            color: '#fde047',
+            life: 0.95,
+          });
+        }
+      }
+
+      const prefix = scaleMod.isWalled ? '⚠格差×10 ' : tag ? `${tag} ` : '';
+      this.floatingTexts.push({
+        x: player.x,
+        y: player.y - 22,
+        text: `${prefix}-${AA.DATA.formatMol(dmg)}`,
+        color: '#fb7185',
+        life: 0.95,
+      });
+
+      for (let k = 0; k < 9; k++) {
+        const a = Math.random() * Math.PI * 2;
+        this.particles.push({
+          x: player.x,
+          y: player.y,
+          vx: Math.cos(a) * (65 + Math.random() * 85),
+          vy: Math.sin(a) * (65 + Math.random() * 85),
+          life: 0.35,
+          maxLife: 0.35,
+          r: 3.4,
+          color: '#fb7185',
+        });
+      }
+
+      if (player.hp <= 1) {
+        player.areaId = 'CYTOPLASM';
+        player.x = 7.5 * AA.WORLD.TILE;
+        player.y = 11.5 * AA.WORLD.TILE;
+        player.hp = stats.maxHp;
+        player.atp = stats.maxAtp;
+        player.trail = [];
+        this.spawnMobsForArea(ctx);
+        ctx.toast('HPが限界に！ATPの精霊の力で細胞質の村へ帰還した！', 'rose');
+        return true;
+      }
+      return false;
+    },
+
+    spawnEnemyProjectile(ctx, mob, aimAngle, mode = null) {
+      const pType = mode || mob.projectileType || 'proton_beam';
+      ctx.audio.playShoot();
+
+      if (pType === 'fan5') {
+        // 5方向扇状弾幕（Stage 3〜8）
+        for (const offset of [-0.52, -0.26, 0, 0.26, 0.52]) {
+          const ang = aimAngle + offset;
+          this.projectiles.push({
+            kind: 'radical_spread', x: mob.x + Math.cos(ang) * 14, y: mob.y + Math.sin(ang) * 14,
+            vx: Math.cos(ang) * 200, vy: Math.sin(ang) * 200, radius: 6, life: 1.55,
+            atk: mob.atk * 0.9, maxHp: mob.maxHp, isRadical: true, deflectable: true, trail: [],
+          });
+        }
+      } else if (pType === 'homing_proton') {
+        // ゆっくり追尾する誘導プロトン弾（一定時間で消滅・弾き返し可能）
+        for (const offset of [-0.35, 0.35]) {
+          const ang = aimAngle + offset;
+          this.projectiles.push({
+            kind: 'proton_beam', x: mob.x + Math.cos(ang) * 14, y: mob.y + Math.sin(ang) * 14,
+            vx: Math.cos(ang) * 145, vy: Math.sin(ang) * 145, speed: 155, homing: true,
+            radius: 7.5, life: 2.35, atk: mob.atk * 1.0, maxHp: mob.maxHp, isRadical: false, deflectable: true, trail: [],
+          });
+        }
+      } else if (pType === 'radical_spread') {
+        for (const offset of [-0.3, 0, 0.3]) {
+          const ang = aimAngle + offset;
+          this.projectiles.push({
+            kind: 'radical_spread', x: mob.x + Math.cos(ang) * 14, y: mob.y + Math.sin(ang) * 14,
+            vx: Math.cos(ang) * 205, vy: Math.sin(ang) * 205, radius: 6, life: 1.55,
+            atk: mob.atk * 0.95, maxHp: mob.maxHp, isRadical: true, deflectable: true, trail: [],
+          });
+        }
+      } else if (pType === 'heavy_toxic') {
+        this.projectiles.push({
+          kind: 'heavy_toxic', x: mob.x + Math.cos(aimAngle) * 14, y: mob.y + Math.sin(aimAngle) * 14,
+          vx: Math.cos(aimAngle) * 190, vy: Math.sin(aimAngle) * 190, radius: 8, life: 1.4,
+          atk: mob.atk * 1.1, maxHp: mob.maxHp, isRadical: true, deflectable: true, trail: [],
+        });
+      } else {
+        this.projectiles.push({
+          kind: 'proton_beam', x: mob.x + Math.cos(aimAngle) * 14, y: mob.y + Math.sin(aimAngle) * 14,
+          vx: Math.cos(aimAngle) * 295, vy: Math.sin(aimAngle) * 295, radius: 7, life: 1.5,
+          atk: mob.atk * 1.05, maxHp: mob.maxHp, isRadical: false, deflectable: true, trail: [],
+        });
+      }
+    },
+
+    spawnToxicMist(x, y, source, acidPool = false) {
+      this.hazardZones.push({
+        x, y, radius: acidPool ? 50 : 46,
+        life: acidPool ? 3.2 : 2.3, maxLife: acidPool ? 3.2 : 2.3,
+        atk: source.atk * 0.65, maxHp: source.maxHp, isRadical: true, acidPool,
+      });
+    },
+
+    updateProjectilesAndHazards(ctx, area, stats, dt) {
+      const player = ctx.player;
+      const inSafe = AA.WORLD.isInSafeZone(area, player.x, player.y);
+
+      // 1. 敵プロジェクタイル更新（追尾弾対応）
+      for (let i = this.projectiles.length - 1; i >= 0; i--) {
+        const pr = this.projectiles[i];
+        pr.life -= dt;
+        pr.trail.push({ x: pr.x, y: pr.y });
+        if (pr.trail.length > 7) pr.trail.shift();
+
+        if (pr.homing && !inSafe) {
+          const desired = Math.atan2(player.y - pr.y, player.x - pr.x);
+          const cur = Math.atan2(pr.vy, pr.vx);
+          let diff = desired - cur;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          const nextAng = cur + Math.max(-2.1 * dt, Math.min(2.1 * dt, diff));
+          const sp = pr.speed || 155;
+          pr.vx = Math.cos(nextAng) * sp;
+          pr.vy = Math.sin(nextAng) * sp;
+        }
+
+        pr.x += pr.vx * dt;
+        pr.y += pr.vy * dt;
+
+        const hitWall = AA.WORLD.isTileBlocked(area, pr.x, pr.y) || AA.WORLD.isInSafeZone(area, pr.x, pr.y);
+        if (hitWall || pr.life <= 0) {
+          if (pr.kind === 'heavy_toxic' && !AA.WORLD.isInSafeZone(area, pr.x, pr.y)) {
+            this.spawnToxicMist(pr.x, pr.y, pr, false);
+          }
+          this.projectiles.splice(i, 1);
+          continue;
+        }
+
+        if (!inSafe && Math.hypot(player.x - pr.x, player.y - pr.y) < pr.radius + 12) {
+          if (pr.kind === 'heavy_toxic') this.spawnToxicMist(pr.x, pr.y, pr, false);
+          this.projectiles.splice(i, 1);
+          const respawned = this.applyPlayerFieldDamage(ctx, pr, stats, 1.0, pr.kind === 'heavy_toxic' ? '☣変性弾' : '');
+          if (respawned) return;
+        }
+      }
+
+      // 2. 敵の近接斬撃・ドーナツパルスエフェクト更新
+      for (let i = this.enemySlashes.length - 1; i >= 0; i--) {
+        const sl = this.enemySlashes[i];
+        sl.life -= dt;
+        if (sl.life <= 0) this.enemySlashes.splice(i, 1);
+      }
+
+      // 2.5 電子レーザービーム更新
+      if (this.enemyBeams) {
+        for (let i = this.enemyBeams.length - 1; i >= 0; i--) {
+          const bm = this.enemyBeams[i];
+          bm.life -= dt;
+          if (bm.life <= 0) this.enemyBeams.splice(i, 1);
+        }
+      }
+
+      // 2.8 時間差 AoE（パターンE：足元酸性プール予兆）更新
+      if (this.delayedAoes) {
+        for (let i = this.delayedAoes.length - 1; i >= 0; i--) {
+          const aoe = this.delayedAoes[i];
+          aoe.timer -= dt;
+          if (aoe.timer <= 0) {
+            this.spawnToxicMist(aoe.x, aoe.y, aoe, true);
+            ctx.audio.playEnemySlash();
+            if (!inSafe && Math.hypot(player.x - aoe.x, player.y - aoe.y) <= aoe.radius) {
+              player.envPh = Math.max(5.4, Math.round(((player.envPh || 7.4) - 0.35) * 10) / 10);
+              const respawned = this.applyPlayerFieldDamage(ctx, aoe, stats, 1.15, '☣酸着弾!');
+              if (respawned) return;
+            }
+            this.delayedAoes.splice(i, 1);
+          }
+        }
+      }
+
+      // 3. 毒霧・酸性プール更新
+      for (let i = this.hazardZones.length - 1; i >= 0; i--) {
+        const hz = this.hazardZones[i];
+        hz.life -= dt;
+        if (hz.life <= 0) {
+          this.hazardZones.splice(i, 1);
+          continue;
+        }
+        if (!inSafe && Math.hypot(player.x - hz.x, player.y - hz.y) < hz.radius + 8) {
+          if (hz.acidPool) {
+            player.envPh = Math.max(5.5, Math.round(((player.envPh || 7.4) - 0.45 * dt) * 100) / 100);
+          }
+          const respawned = this.applyPlayerFieldDamage(ctx, hz, stats, 1.0, hz.acidPool ? '☣酸性プール' : '☣毒霧');
+          if (respawned) return;
+        }
+      }
+
+      // 4. 悪性物質リーク波紋の更新
+      if (this.phLeakRipples) {
+        for (let i = this.phLeakRipples.length - 1; i >= 0; i--) {
+          const rp = this.phLeakRipples[i];
+          rp.life -= dt;
+          rp.radius = rp.maxRadius * (1 - Math.max(0, rp.life / rp.maxLife));
+          if (rp.life <= 0) this.phLeakRipples.splice(i, 1);
+        }
+      }
+    },
+
+    /** 直線ビームとの距離判定（パターンC：貫通電子レーザー用） */
+    distPointToSegment(px, py, x1, y1, x2, y2) {
+      const vx = x2 - x1;
+      const vy = y2 - y1;
+      const lenSq = vx * vx + vy * vy || 1;
+      const t = Math.max(0, Math.min(1, ((px - x1) * vx + (py - y1) * vy) / lenSq));
+      return Math.hypot(px - (x1 + t * vx), py - (y1 + t * vy));
+    },
+
     updateMobs(ctx, area, stats, dt) {
       const player = ctx.player;
       const inSafe = AA.WORLD.isInSafeZone(area, player.x, player.y);
+      const stageNum = area.stage || 1;
+      // ステージ進行に応じた予備動作＆クールダウン調整（S1-2長め / S6-8高速）
+      const windupScale = stageNum <= 2 ? 1.2 : stageNum >= 6 ? 0.85 : 1.0;
+      const cdScale = stageNum <= 2 ? 1.25 : stageNum >= 6 ? 0.78 : 1.0;
 
       for (const mob of this.mobs) {
         if (!mob.alive) {
@@ -403,13 +876,16 @@
             mob.y = mob.homeY;
             mob.knockX = 0;
             mob.knockY = 0;
+            mob.aiState = 'idle';
+            mob.aiTimer = 0;
+            mob.attackCooldown = 0.8;
           }
           continue;
         }
 
         if (mob.hitFlash > 0) mob.hitFlash -= dt;
+        if (mob.attackCooldown > 0) mob.attackCooldown -= dt;
 
-        // ノックバック減衰
         if (Math.abs(mob.knockX) > 2 || Math.abs(mob.knockY) > 2) {
           const nx = mob.x + mob.knockX * dt;
           const ny = mob.y + mob.knockY * dt;
@@ -424,60 +900,239 @@
 
         const dx = player.x - mob.x;
         const dy = player.y - mob.y;
-        const dist = Math.hypot(dx, dy);
+        const dist = Math.hypot(dx, dy) || 0.001;
+        const angToPlayer = Math.atan2(dy, dx);
+        const patterns = mob.attackPatterns && mob.attackPatterns.length > 0 ? mob.attackPatterns : [mob.aiType || 'melee'];
 
-        if (!inSafe && dist < 175) {
-          mob.vx = (dx / (dist || 1)) * mob.speed;
-          mob.vy = (dy / (dist || 1)) * mob.speed;
-        } else {
-          mob.wanderTimer -= dt;
-          if (mob.wanderTimer <= 0) {
-            mob.wanderTimer = 1.4 + Math.random() * 2.0;
-            const ang = Math.random() * Math.PI * 2;
-            mob.vx = Math.cos(ang) * mob.speed * 0.45;
-            mob.vy = Math.sin(ang) * mob.speed * 0.45;
-          }
+        if (inSafe && mob.aiState !== 'idle') {
+          mob.aiState = 'idle';
+          mob.aiTimer = 0;
         }
 
-        const nx = mob.x + mob.vx * dt;
-        const ny = mob.y + mob.vy * dt;
-        if (!AA.WORLD.isTileBlocked(area, nx, ny) && !AA.WORLD.isInSafeZone(area, nx, ny)) {
-          mob.x = nx;
-          mob.y = ny;
-        } else {
-          mob.vx = -mob.vx;
-          mob.vy = -mob.vy;
-        }
-
-        // 接触ダメージ判定（単位格差10倍＆グルタチオンのラジカル軽減を適用）
-        if (!inSafe && dist < 21 && player.invulnTimer <= 0) {
-          const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, mob.maxHp);
-          let rawIn = Math.max(1, mob.atk - stats.def * 0.35);
-          if (mob.isRadical && stats.radicalReduce > 0) {
-            rawIn *= 1 - stats.radicalReduce;
+        if (mob.aiState === 'windup') {
+          mob.vx = 0;
+          mob.vy = 0;
+          mob.aiTimer -= dt;
+          const pat = mob.activePattern;
+          if (pat === 'melee' || pat === 'ranged' || pat === 'spread_homing') {
+            mob.aimAngle = angToPlayer;
           }
-          const dmg = Math.max(1, Math.round(rawIn * scaleMod.dmgInMult));
-          player.hp = Math.max(1, player.hp - dmg);
-          player.invulnTimer = 0.85;
-          ctx.audio.playDamage();
-          this.floatingTexts.push({
-            x: player.x,
-            y: player.y - 20,
-            text: scaleMod.isWalled ? `⚠格差×10 -${AA.DATA.formatMol(dmg)}` : `-${AA.DATA.formatMol(dmg)}`,
-            color: '#fb7185',
-            life: 0.9,
-          });
-          if (player.hp <= 1) {
-            // 細胞質の村へ安全帰還
-            player.areaId = 'CYTOPLASM';
-            player.x = 7.5 * AA.WORLD.TILE;
-            player.y = 11.5 * AA.WORLD.TILE;
-            player.hp = stats.maxHp;
-            player.atp = stats.maxAtp;
-            player.trail = [];
-            this.spawnMobsForArea(ctx);
-            ctx.toast('HPが限界に！ATPの精霊の力で細胞質の村へ帰還した！', 'rose');
-            return;
+
+          if (mob.aiTimer <= 0) {
+            if (pat === 'fan_slash') {
+              // パターンA：前方120度広範囲ファンスラッシュ
+              ctx.audio.playEnemySlash();
+              this.enemySlashes.push({
+                x: mob.x, y: mob.y, angle: mob.aimAngle, radius: 88, halfAngle: Math.PI / 3,
+                kind: 'fan', color: '#fb7185', life: 0.3, maxLife: 0.3,
+              });
+              let diff = angToPlayer - mob.aimAngle;
+              while (diff > Math.PI) diff -= Math.PI * 2;
+              while (diff < -Math.PI) diff += Math.PI * 2;
+              if (!inSafe && dist <= 94 && Math.abs(diff) <= Math.PI / 3 + 0.12) {
+                const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.32, '🌊扇斬撃!');
+                if (respawned) return;
+              }
+              // Stage 3〜5 以降は扇状攻撃後に小さくバックステップ
+              if (stageNum >= 3) {
+                mob.knockX = -Math.cos(mob.aimAngle) * 140;
+                mob.knockY = -Math.sin(mob.aimAngle) * 140;
+              }
+              mob.aiState = 'idle';
+              mob.attackCooldown = 1.75 * cdScale;
+            } else if (pat === 'donut_pulse') {
+              // パターンB：ドーナツ型パルス（内側安全 r<44 / 外側リング 44〜114 危険！）
+              ctx.audio.playBossAlert();
+              this.enemySlashes.push({
+                x: mob.x, y: mob.y, angle: 0, innerRadius: 44, radius: 114,
+                kind: 'donut', color: '#38bdf8', life: 0.36, maxLife: 0.36,
+              });
+              if (!inSafe && dist >= 44 && dist <= 116) {
+                const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.35, '⚡リング放電!');
+                if (respawned) return;
+              }
+              mob.aiState = 'idle';
+              mob.attackCooldown = 2.0 * cdScale;
+            } else if (pat === 'laser_beam') {
+              // パターンC：長射程・貫通電子レーザー（Stage 6〜8は直後に拡散弾コンボ！）
+              const beamLen = 280;
+              const bx2 = mob.x + Math.cos(mob.aimAngle) * beamLen;
+              const by2 = mob.y + Math.sin(mob.aimAngle) * beamLen;
+              ctx.audio.playDenature();
+              if (!this.enemyBeams) this.enemyBeams = [];
+              this.enemyBeams.push({ x1: mob.x, y1: mob.y, x2: bx2, y2: by2, width: 16, life: 0.34, maxLife: 0.34 });
+              if (!inSafe && this.distPointToSegment(player.x, player.y, mob.x, mob.y, bx2, by2) <= 18) {
+                const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.45, '⚡電子ビーム!');
+                if (respawned) return;
+              }
+              if (stageNum >= 6) {
+                this.spawnEnemyProjectile(ctx, mob, mob.aimAngle, 'radical_spread');
+              }
+              mob.aiState = 'idle';
+              mob.attackCooldown = 2.3 * cdScale;
+            } else if (pat === 'spread_homing') {
+              // パターンD：5連拡散ショット or 追尾プロトン弾を撃ち分け
+              const useHoming = mob.patternIdx % 2 === 1;
+              this.spawnEnemyProjectile(ctx, mob, mob.aimAngle, useHoming ? 'homing_proton' : 'fan5');
+              mob.aiState = 'idle';
+              mob.attackCooldown = 2.1 * cdScale;
+            } else if (pat === 'acid_pool_aoe') {
+              // パターンE：プレイヤー足元に時間差酸性プールを設置
+              if (!this.delayedAoes) this.delayedAoes = [];
+              this.delayedAoes.push({
+                x: player.x, y: player.y, radius: 50, timer: 0.78, maxTimer: 0.78,
+                atk: mob.atk, maxHp: mob.maxHp, isRadical: true,
+              });
+              ctx.audio.playShoot();
+              mob.aiState = 'idle';
+              mob.attackCooldown = 2.2 * cdScale;
+            } else if (pat === 'double_charge' || pat === 'charger') {
+              // パターンF：2段階連続突進 / 通常突進
+              const rushSpeed = pat === 'double_charge' ? 405 : 370;
+              mob.chargeVx = Math.cos(mob.aimAngle) * rushSpeed;
+              mob.chargeVy = Math.sin(mob.aimAngle) * rushSpeed;
+              mob.aiState = 'charging';
+              mob.aiTimer = mob.chargeStage === 1 ? 0.32 : 0.45;
+              ctx.audio.playEnemySlash();
+            } else if (pat === 'melee') {
+              ctx.audio.playEnemySlash();
+              this.enemySlashes.push({
+                x: mob.x, y: mob.y, angle: mob.aimAngle, radius: 50,
+                kind: mob.visualType === 'protease' ? 'scissor' : 'crescent',
+                color: mob.visualType === 'protease' ? '#e879f9' : '#fb7185',
+                life: 0.26, maxLife: 0.26,
+              });
+              if (!inSafe && dist <= 58) {
+                const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.25, mob.visualType === 'protease' ? '✂切断!' : '⚔強撃!');
+                if (respawned) return;
+              }
+              mob.aiState = 'idle';
+              mob.attackCooldown = 1.6 * cdScale;
+            } else {
+              this.spawnEnemyProjectile(ctx, mob, mob.aimAngle);
+              mob.aiState = 'idle';
+              mob.attackCooldown = 2.05 * cdScale;
+            }
+          }
+        } else if (mob.aiState === 'charging') {
+          mob.aiTimer -= dt;
+          const nx = mob.x + mob.chargeVx * dt;
+          const ny = mob.y + mob.chargeVy * dt;
+          if (!AA.WORLD.isTileBlocked(area, nx, ny) && !AA.WORLD.isInSafeZone(area, nx, ny)) {
+            mob.x = nx;
+            mob.y = ny;
+            if (Math.random() < 0.65) {
+              this.particles.push({ x: mob.x, y: mob.y, vx: -mob.chargeVx * 0.15, vy: -mob.chargeVy * 0.15, life: 0.22, maxLife: 0.22, r: 3.5, color: '#fb7185' });
+            }
+          } else {
+            mob.aiTimer = 0;
+          }
+
+          if (!inSafe && Math.hypot(player.x - mob.x, player.y - mob.y) < 25) {
+            const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.35, '💥突進!');
+            if (respawned) return;
+            mob.aiTimer = 0;
+          }
+
+          if (mob.aiTimer <= 0) {
+            if (mob.activePattern === 'double_charge' && mob.chargeStage === 0 && !inSafe) {
+              // 2段階連続突進のフェイント再照準！
+              mob.chargeStage = 1;
+              mob.aimAngle = Math.atan2(player.y - mob.y, player.x - mob.x);
+              mob.aiState = 'windup';
+              mob.aiTimer = 0.28;
+              mob.aiMaxTimer = 0.28;
+            } else {
+              mob.chargeStage = 0;
+              mob.aiState = 'idle';
+              mob.attackCooldown = 2.2 * cdScale;
+            }
+          }
+        } else {
+          // 待機・追尾・攻撃パターン抽選
+          if (!inSafe && dist < 260) {
+            mob.aimAngle = angToPlayer;
+            const nextPat = patterns[mob.patternIdx % patterns.length];
+
+            const triggerWindup = (patName, baseSec) => {
+              mob.activePattern = patName;
+              mob.patternIdx = (mob.patternIdx + 1) % Math.max(2, patterns.length * 2);
+              mob.chargeStage = 0;
+              mob.aimAngle = angToPlayer;
+              mob.aiState = 'windup';
+              mob.aiTimer = baseSec * windupScale;
+              mob.aiMaxTimer = mob.aiTimer;
+              mob.vx = 0;
+              mob.vy = 0;
+            };
+
+            if (mob.attackCooldown <= 0) {
+              if (nextPat === 'fan_slash' && dist <= 90) {
+                triggerWindup('fan_slash', 0.7);
+                continue;
+              } else if (nextPat === 'donut_pulse' && dist <= 135) {
+                triggerWindup('donut_pulse', 0.75);
+                continue;
+              } else if (nextPat === 'laser_beam' && dist <= 255) {
+                triggerWindup('laser_beam', 0.9);
+                continue;
+              } else if (nextPat === 'spread_homing' && dist <= 245) {
+                triggerWindup('spread_homing', 0.55);
+                continue;
+              } else if (nextPat === 'acid_pool_aoe' && dist <= 235) {
+                triggerWindup('acid_pool_aoe', 0.45);
+                continue;
+              } else if ((nextPat === 'double_charge' || nextPat === 'charger') && dist <= 220) {
+                triggerWindup(nextPat, 0.6);
+                continue;
+              } else if (nextPat === 'melee' && dist <= 56) {
+                triggerWindup('melee', 0.42);
+                continue;
+              } else if (nextPat === 'ranged' && dist <= 235) {
+                triggerWindup('ranged', 0.55);
+                continue;
+              }
+            }
+
+            if (mob.aiType === 'ranged') {
+              if (dist < 105) {
+                mob.vx = -(dx / dist) * (mob.speed * 0.72);
+                mob.vy = -(dy / dist) * (mob.speed * 0.72);
+              } else if (dist > 190) {
+                mob.vx = (dx / dist) * (mob.speed * 0.85);
+                mob.vy = (dy / dist) * (mob.speed * 0.85);
+              } else {
+                mob.vx *= 0.85;
+                mob.vy *= 0.85;
+              }
+            } else {
+              mob.vx = (dx / dist) * (mob.speed * 1.1);
+              mob.vy = (dy / dist) * (mob.speed * 1.1);
+            }
+          } else {
+            mob.wanderTimer -= dt;
+            if (mob.wanderTimer <= 0) {
+              mob.wanderTimer = 1.4 + Math.random() * 2.0;
+              const ang = Math.random() * Math.PI * 2;
+              mob.vx = Math.cos(ang) * mob.speed * 0.45;
+              mob.vy = Math.sin(ang) * mob.speed * 0.45;
+              mob.aimAngle = ang;
+            }
+          }
+
+          const nx = mob.x + mob.vx * dt;
+          const ny = mob.y + mob.vy * dt;
+          if (!AA.WORLD.isTileBlocked(area, nx, ny) && !AA.WORLD.isInSafeZone(area, nx, ny)) {
+            mob.x = nx;
+            mob.y = ny;
+          } else {
+            mob.vx = -mob.vx;
+            mob.vy = -mob.vy;
+          }
+
+          if (!inSafe && dist < 21) {
+            const respawned = this.applyPlayerFieldDamage(ctx, mob, stats, 1.0, '');
+            if (respawned) return;
           }
         }
       }
@@ -485,6 +1140,9 @@
 
     updateDrops(ctx, dt) {
       const player = ctx.player;
+      const { ATOMS, ITEMS, MATERIALS, COENZYMES } = AA.DATA;
+      if (!player.materials) player.materials = {};
+
       for (let i = this.drops.length - 1; i >= 0; i--) {
         const d = this.drops[i];
         d.age += dt;
@@ -498,22 +1156,81 @@
         const dist = Math.hypot(dx, dy);
 
         // 近づくと磁気のように吸い寄せられる
-        if (dist < 110) {
-          const pull = 280 * dt;
+        if (dist < 115) {
+          const pull = 290 * dt;
           d.x += (dx / (dist || 1)) * pull;
           d.y += (dy / (dist || 1)) * pull;
         }
 
         if (dist < 18) {
-          player.atoms[d.symbol] = (player.atoms[d.symbol] || 0) + d.amount;
-          ctx.audio.playAtomPickup();
-          this.floatingTexts.push({
-            x: player.x,
-            y: player.y - 18,
-            text: `+${d.amount} ${d.symbol}`,
-            color: d.color,
-            life: 0.7,
-          });
+          if (d.kind === 'atom') {
+            player.atoms[d.id] = (player.atoms[d.id] || 0) + d.amount;
+            ctx.audio.playAtomPickup();
+            const atomDef = ATOMS[d.id];
+            ctx.queueObtainLog(`${atomDef ? atomDef.name : d.id} (${d.id})`, d.amount);
+            this.floatingTexts.push({
+              x: player.x,
+              y: player.y - 18,
+              text: `+${d.amount} ${d.id}`,
+              color: d.color,
+              life: 0.7,
+            });
+          } else if (d.kind === 'item') {
+            player.items[d.id] = (player.items[d.id] || 0) + d.amount;
+            const itemName = ITEMS[d.id]?.name || d.id;
+            if (d.isRare) {
+              ctx.audio.playLevelUp();
+              ctx.pushChatLog(`✨ [レアドロップ] ${itemName} を入手した！`, 'rare');
+            } else {
+              ctx.audio.playAtomPickup();
+              ctx.queueObtainLog(itemName, d.amount);
+            }
+            this.floatingTexts.push({
+              x: player.x,
+              y: player.y - 20,
+              text: `+${itemName}`,
+              color: d.isRare ? '#fde047' : '#67e8f9',
+              life: 0.9,
+            });
+          } else if (d.kind === 'material') {
+            player.materials[d.id] = (player.materials[d.id] || 0) + d.amount;
+            const matName = MATERIALS[d.id]?.name || d.id;
+            if (d.isRare) {
+              ctx.audio.playLevelUp();
+              ctx.pushChatLog(`✨ [レアドロップ] ${matName} を入手した！`, 'rare');
+            } else {
+              ctx.audio.playAtomPickup();
+              ctx.queueObtainLog(matName, d.amount);
+            }
+            this.floatingTexts.push({
+              x: player.x,
+              y: player.y - 20,
+              text: d.isRare ? `★${matName}!` : `+${matName}`,
+              color: d.isRare ? '#fde047' : d.color,
+              life: 1.0,
+            });
+          } else if (d.kind === 'coenzyme') {
+            const co = COENZYMES[d.id];
+            const coName = co ? co.name : d.id;
+            ctx.audio.playLevelUp();
+            if (!player.ownedCoenzymes.includes(d.id)) {
+              player.ownedCoenzymes.push(d.id);
+              ctx.unlockGlossary('coenzyme_holo');
+              ctx.pushChatLog(`✨ [レアドロップ] 補酵素 ${coName} を入手した！`, 'rare');
+            } else {
+              // 既所持の補酵素が再ドロップした場合は追加原子へ自動変換
+              player.atoms.C += 4;
+              player.atoms.N += 3;
+              ctx.pushChatLog(`✨ [レアドロップ] ${coName}（所持済→原子 C×4, N×3 に還元）`, 'rare');
+            }
+            this.floatingTexts.push({
+              x: player.x,
+              y: player.y - 24,
+              text: `★${coName}!`,
+              color: '#fde047',
+              life: 1.2,
+            });
+          }
           this.drops.splice(i, 1);
         }
       }
@@ -650,9 +1367,17 @@
         player.ownedCoenzymes.push(obj.coenzyme);
         ctx.unlockGlossary('coenzyme_holo');
       }
+      if (obj.secretRecipe) {
+        if (!Array.isArray(player.unlockedSecrets)) player.unlockedSecrets = [];
+        if (!player.unlockedSecrets.includes(obj.secretRecipe)) {
+          player.unlockedSecrets.push(obj.secretRecipe);
+          const rec = AA.DATA.RECIPES.find((r) => r.id === obj.secretRecipe);
+          ctx.pushChatLog(`✨ [隠し設計図] レシピ帳に「${rec ? rec.name : obj.secretRecipe}」が解放された！`, 'rare');
+        }
+      }
 
       ctx.audio.playLevelUp();
-      this.openDialogue(ctx, obj.name, '探索ポイント', [obj.text]);
+      this.openDialogue(ctx, obj.name, obj.isChest ? '分泌小胞（宝箱）' : '探索ポイント', [obj.text]);
       ctx.saveGame(true);
     },
 
@@ -672,10 +1397,11 @@
         case 'atp_heal':
           p.hp = stats.maxHp;
           p.atp = stats.maxAtp;
+          p.envPh = 7.4;
           ctx.audio.playHeal();
           this.openDialogue(ctx, npc.name, npc.role, [
-            'きらり〜ん✨ 生命のエネルギー通貨「ATP」をチャージして、HP（構造安定度）も全回復してあげたよ！',
-            'ATPはRPGでいう「MP」のこと。ダッシュ（Shift）やバトルのスキルで使うから、減ったらまた私に話しかけてね！',
+            'きらり〜ん✨ 生命のエネルギー通貨「ATP」をチャージして、HP・周辺pH(7.4)もぜんぶ正常に戻してあげたよ！',
+            'ATPはRPGでいう「MP」のこと。もし悪性物質でpHが崩れて緩衝液がないときも、安全地帯に戻ればすぐ安定するからね！',
           ], ['atp']);
           break;
 
@@ -689,10 +1415,12 @@
             p.quests.sulfur_hunt = 'completed';
             if (!p.ownedCoenzymes.includes('FAD')) p.ownedCoenzymes.push('FAD');
             p.items.BUFFER_SOLUTION = (p.items.BUFFER_SOLUTION || 0) + 2;
+            const lvUp = AA.DATA.grantExp(p, 650);
             ctx.audio.playLevelUp();
+            if (lvUp > 0) ctx.pushChatLog(`🎉 [LEVEL UP] クエスト報酬で Lv.${p.level} に到達！`, 'levelup');
             this.openDialogue(ctx, npc.name, npc.role, [
               'おおっ！S（硫黄）原子を5個以上も集めてきたのか！最高にアツいぜ！',
-              'お礼にレア補酵素『FAD』と『安定化バッファー×2』をやるぜ！\nS原子はシステイン合成にも使えるからそのまま持ってていいぞ！',
+              'お礼に 650 EXP とレア補酵素『FAD』、『安定化バッファー×2』をやるぜ！',
             ], ['secondary_structure', 'coenzyme_holo']);
           } else {
             if (qState === 'not_started') {
@@ -727,10 +1455,12 @@
             p.atoms.O += 6;
             p.atoms.N += 4;
             p.items.ATP_CAPSULE = (p.items.ATP_CAPSULE || 0) + 2;
+            const lvUp = AA.DATA.grantExp(p, 220);
             ctx.audio.playLevelUp();
+            if (lvUp > 0) ctx.pushChatLog(`🎉 [LEVEL UP] クエスト報酬で Lv.${p.level} に到達！`, 'levelup');
             this.openDialogue(ctx, npc.name, npc.role, [
               'まあ！あの子を無事に送り届けてくれたのね！本当にありがとう！',
-              'お礼にアミノ酸の材料（C×8, H×10, O×6, N×4）と『ATPカプセル×2』を受け取ってね！',
+              'お礼に 220 EXP と原子（C×8, H×10, O×6, N×4）、『ATPカプセル×2』を受け取ってね！',
             ]);
           } else {
             if (q === 'not_started') {
@@ -763,7 +1493,16 @@
           break;
 
         case 'chaperone_master': {
-          // エンドコンテンツ①：フォールディング（三次構造化）解放
+          // シャペロン師匠：フォールディング解放＋ちぎれた水素結合の一括修復＆pH 7.4 中和
+          const maxH = AA.DATA.computeMaxHBonds(p);
+          const repaired = maxH - (Number.isFinite(p.hBonds) ? p.hBonds : maxH);
+          if (repaired > 0) {
+            p.hBonds = maxH;
+            ctx.audio.playRefold();
+            ctx.pushChatLog(`✨ [シャペロン修復] シャペロン師匠が水素結合 ${repaired}本 を一括修復した！(${maxH}/${maxH})`, 'levelup');
+          }
+          p.envPh = 7.4;
+
           const newlyUnlocked = !p.flags.folding_unlocked;
           if (newlyUnlocked) {
             p.flags.folding_unlocked = true;
@@ -777,10 +1516,12 @@
             p.quests.coenzyme_hunter = 'completed';
             if (!p.ownedCoenzymes.includes('NAD_PLUS')) p.ownedCoenzymes.push('NAD_PLUS');
             p.items.CATALYST_BOOST = (p.items.CATALYST_BOOST || 0) + 2;
+            const lvUp = AA.DATA.grantExp(p, 1600);
             ctx.audio.playLevelUp();
+            if (lvUp > 0) ctx.pushChatLog(`🎉 [LEVEL UP] クエスト報酬で Lv.${p.level} に到達！`, 'levelup');
             this.openDialogue(ctx, npc.name, npc.role, [
               'おお、『補酵素の欠片』を2つ集めてきたな！見事な探索力じゃ！',
-              '約束通り、毎ターンATPを大量回復してくれる伝説の補酵素『NAD⁺』と『触媒オーバードライブ×2』を授けよう！',
+              '約束通り、1600 EXP と伝説の補酵素『NAD⁺』、『触媒オーバードライブ×2』を授けよう！',
             ], ['chaperone_folding', 'coenzyme_holo']);
           } else {
             if (qh === 'not_started') {
@@ -795,6 +1536,36 @@
           }
           break;
         }
+
+        case 's2_guide':
+          this.openDialogue(ctx, npc.name, npc.role, [
+            'ようこそ Stage 2『解糖系の水路』(Lv.11〜22) へ！ここは nmol 帯へ昇格するためのステップエリアだ！',
+            'Lv.15 に達するとメニューの「構造進化・修復」から二次構造（αヘリックス／βシート）が解放され、一気に nmol 帯へ進めるぞ！',
+            '南東の緑色の泡立つ床は【強酸沼】、青紫の床は【高粘度ATP消費床】だ。強酸沼の奥には隠し設計図の宝箱が眠っているぞ！（ホットバー[2]のpH緩衝液が役立つ）',
+          ], ['secondary_structure', 'mol_unit']);
+          break;
+
+        case 's4_guide':
+          this.openDialogue(ctx, npc.name, npc.role, [
+            'ここは Stage 4『リソソームの酸性廃墟』(Lv.36〜48)！pH が酸性に傾きやすい危険地帯だが、実はチャンスでもある！',
+            '酸性環境(pH 7.0未満)では塩基性アミノ酸(Lys / Arg / His)が正電荷を帯びて最大+40%も火力が上がるぞ！さらに配列の平均等電点(pI)と環境pHが近いと沈殿して物理DEFが+30%だ！',
+            'Lv.40＋Stage 3ボス撃破で次の Stage 5 神殿での【フォールディング(μmol)】が解放可能になるぞ！',
+          ], ['amino_acid', 'denaturation']);
+          break;
+
+        case 's6_guide':
+          this.openDialogue(ctx, npc.name, npc.role, [
+            'Stage 6『ミトコンドリア内膜』(Lv.61〜72) へようこそ！ここの敵は長射程の【貫通電子ビーム】や複合攻撃を仕掛けてくる強敵ばかりだ！',
+            'Lv.60＋Stage 5ボス撃破で【補酵素装備（mmol帯）】が解放される！さらに北の高熱クリステ地帯の奥には耐熱の隠し設計図『タキポリメラーゼ』が眠っているぞ！',
+          ], ['coenzyme_holo']);
+          break;
+
+        case 's7_guide':
+          this.openDialogue(ctx, npc.name, npc.role, [
+            'Stage 7『核膜孔の回廊』(Lv.73〜84) だ！ここで Tier 3 伝説レシピ（EcoRI / ミオグロビン / GFP / ルシフェラーゼ）を仕上げて、最大3枠のアクティブレシピを厳選しよう！',
+            'ラスボス（推奨Lv.88）には格上レベル補正もあるから、しっかり Lv.75〜85 まで鍛えてから Stage 8 へ挑むのが鉄則だ！',
+          ], ['peptide_bond', 'competitive_inhibition']);
+          break;
 
         case 'holo_sage':
           this.openDialogue(ctx, npc.name, npc.role, [
@@ -823,7 +1594,9 @@
       g.save();
       g.fillStyle = area.palette.floor;
       g.fillRect(0, 0, vw, vh);
-      g.translate(-Math.round(camX), -Math.round(camY));
+      const shakeX = this.shakeTimer > 0 ? (Math.random() - 0.5) * 9 : 0;
+      const shakeY = this.shakeTimer > 0 ? (Math.random() - 0.5) * 9 : 0;
+      g.translate(-Math.round(camX) + shakeX, -Math.round(camY) + shakeY);
 
       // 1. タイルマップ描画
       const startCol = Math.max(0, Math.floor(camX / TILE));
@@ -852,12 +1625,48 @@
             if (val === 2) g.fillStyle = area.palette.safe;
             else if (val === 3) g.fillStyle = area.palette.decor;
             else if (val === 4) g.fillStyle = area.palette.altar;
+            else if (val === 5) g.fillStyle = '#431407'; // 高熱ストレス床
+            else if (val === 6) g.fillStyle = '#143310'; // 強酸沼
+            else if (val === 7) g.fillStyle = '#2e1042'; // 強アルカリ沼
+            else if (val === 8) g.fillStyle = '#171544'; // 高粘度ATP消費床
             else g.fillStyle = (tx + ty) % 2 === 0 ? area.palette.floor : area.palette.floorAccent;
 
             g.fillRect(px, py, TILE, TILE);
 
-            // 有機的な細胞グリッド模様
-            if (val === 0 && (tx * 7 + ty * 13) % 11 === 0) {
+            // 環境ギミック床のアニメーション演出
+            if (val === 5) {
+              const shimmer = 0.28 + Math.sin(this.time * 7 + tx + ty) * 0.16;
+              g.fillStyle = `rgba(249, 115, 22, ${shimmer})`;
+              g.fillRect(px + 2, py + 2, TILE - 4, TILE - 4);
+              g.strokeStyle = 'rgba(253, 224, 71, 0.35)';
+              g.beginPath();
+              g.moveTo(px + 6, py + 20 + Math.sin(this.time * 8 + tx) * 4);
+              g.lineTo(px + 34, py + 20 - Math.sin(this.time * 8 + ty) * 4);
+              g.stroke();
+            } else if (val === 6) {
+              g.fillStyle = 'rgba(132, 204, 22, 0.25)';
+              g.fillRect(px + 1, py + 1, TILE - 2, TILE - 2);
+              const br = 3 + ((this.time * 5 + tx * 3 + ty) % 5);
+              g.strokeStyle = 'rgba(190, 242, 100, 0.55)';
+              g.beginPath();
+              g.arc(px + 20, py + 20, br, 0, Math.PI * 2);
+              g.stroke();
+            } else if (val === 7) {
+              g.fillStyle = 'rgba(168, 85, 247, 0.26)';
+              g.fillRect(px + 1, py + 1, TILE - 2, TILE - 2);
+              const br = 3 + ((this.time * 4 + tx + ty * 2) % 5);
+              g.strokeStyle = 'rgba(232, 121, 249, 0.55)';
+              g.beginPath();
+              g.arc(px + 20, py + 20, br, 0, Math.PI * 2);
+              g.stroke();
+            } else if (val === 8) {
+              g.fillStyle = 'rgba(79, 70, 229, 0.32)';
+              g.fillRect(px + 1, py + 1, TILE - 2, TILE - 2);
+              g.strokeStyle = 'rgba(129, 140, 248, 0.38)';
+              g.beginPath();
+              g.arc(px + 20, py + 20, 11, this.time * 1.4, this.time * 1.4 + Math.PI);
+              g.stroke();
+            } else if (val === 0 && (tx * 7 + ty * 13) % 11 === 0) {
               g.fillStyle = 'rgba(45, 212, 191, 0.06)';
               g.beginPath();
               g.arc(px + 20, py + 20, 7, 0, Math.PI * 2);
@@ -965,32 +1774,139 @@
         }
       }
 
-      // 6. 雑魚敵描画
+      // 5.5 毒霧・酸性プール＆時間差AoE予兆描画
+      for (const aoe of this.delayedAoes || []) {
+        const prog = 1 - Math.max(0, aoe.timer / aoe.maxTimer);
+        g.save();
+        g.fillStyle = `rgba(132, 204, 22, ${0.14 + prog * 0.24})`;
+        g.strokeStyle = '#bef264';
+        g.lineWidth = 2;
+        g.beginPath();
+        g.arc(aoe.x, aoe.y, aoe.radius, 0, Math.PI * 2);
+        g.fill();
+        g.stroke();
+        g.beginPath();
+        g.arc(aoe.x, aoe.y, aoe.radius * prog, 0, Math.PI * 2);
+        g.strokeStyle = '#fb7185';
+        g.stroke();
+        g.restore();
+      }
+      for (const hz of this.hazardZones || []) {
+        const alpha = Math.min(1, hz.life / 0.6) * 0.52;
+        g.save();
+        const hg = g.createRadialGradient(hz.x, hz.y, 4, hz.x, hz.y, hz.radius);
+        if (hz.acidPool) {
+          hg.addColorStop(0, `rgba(132, 204, 22, ${alpha})`);
+          hg.addColorStop(0.7, `rgba(77, 124, 15, ${alpha * 0.7})`);
+          hg.addColorStop(1, 'rgba(54, 83, 20, 0)');
+        } else {
+          hg.addColorStop(0, `rgba(168, 85, 247, ${alpha})`);
+          hg.addColorStop(0.7, `rgba(126, 34, 206, ${alpha * 0.7})`);
+          hg.addColorStop(1, 'rgba(88, 28, 135, 0)');
+        }
+        g.fillStyle = hg;
+        g.beginPath();
+        g.arc(hz.x, hz.y, hz.radius, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = hz.acidPool ? `rgba(190, 242, 100, ${alpha})` : `rgba(216, 180, 254, ${alpha})`;
+        g.lineWidth = 1.5;
+        g.setLineDash([5, 5]);
+        g.stroke();
+        g.restore();
+      }
+
+      // 5.6 悪性物質リーク波紋エフェクト描画
+      for (const rp of this.phLeakRipples || []) {
+        const a = Math.max(0, rp.life / rp.maxLife);
+        g.save();
+        g.strokeStyle = rp.color;
+        g.globalAlpha = a * 0.85;
+        g.lineWidth = 4 * a + 1.5;
+        g.beginPath();
+        g.arc(rp.x, rp.y, rp.radius, 0, Math.PI * 2);
+        g.stroke();
+        g.globalAlpha = a * 0.22;
+        g.fillStyle = rp.color;
+        g.fill();
+        g.restore();
+      }
+
+      // 6. 雑魚敵描画（固有分子ビジュアル＋攻撃予兆リング・突進予測線）
       for (const mob of this.mobs) {
         if (!mob.alive) continue;
-        g.save();
-        g.fillStyle = mob.hitFlash > 0 ? '#ffffff' : mob.color;
-        g.shadowColor = mob.color;
-        g.shadowBlur = 10;
-        g.beginPath();
-        for (let i = 0; i < 8; i++) {
-          const a = (i / 8) * Math.PI * 2 + this.time * 2.2;
-          const r = i % 2 === 0 ? 15 : 10;
-          const px = mob.x + Math.cos(a) * r;
-          const py = mob.y + Math.sin(a) * r;
-          if (i === 0) g.moveTo(px, py);
-          else g.lineTo(px, py);
+
+        // 予兆エフェクト（パターンA:扇状 / B:ドーナツ / C:レーザー照準 / F:突進線 / 近接円）
+        if (mob.aiState === 'windup') {
+          g.save();
+          const p = 1 - Math.max(0, mob.aiTimer / (mob.aiMaxTimer || 0.5));
+          const pat = mob.activePattern;
+          if (pat === 'fan_slash') {
+            g.fillStyle = `rgba(244, 63, 94, ${0.15 + p * 0.28})`;
+            g.strokeStyle = '#fb7185';
+            g.lineWidth = 2;
+            g.beginPath();
+            g.moveTo(mob.x, mob.y);
+            g.arc(mob.x, mob.y, 90, mob.aimAngle - Math.PI / 3, mob.aimAngle + Math.PI / 3);
+            g.closePath();
+            g.fill();
+            g.stroke();
+          } else if (pat === 'donut_pulse') {
+            g.fillStyle = `rgba(56, 189, 248, ${0.12 + p * 0.24})`;
+            g.strokeStyle = '#fb7185';
+            g.lineWidth = 2;
+            g.beginPath();
+            g.arc(mob.x, mob.y, 114, 0, Math.PI * 2);
+            g.arc(mob.x, mob.y, 44, 0, Math.PI * 2, true);
+            g.fill('evenodd');
+            g.beginPath();
+            g.arc(mob.x, mob.y, 114, 0, Math.PI * 2);
+            g.stroke();
+            g.strokeStyle = '#34d399';
+            g.beginPath();
+            g.arc(mob.x, mob.y, 44, 0, Math.PI * 2);
+            g.stroke();
+          } else if (pat === 'laser_beam') {
+            const ex = mob.x + Math.cos(mob.aimAngle) * 280;
+            const ey = mob.y + Math.sin(mob.aimAngle) * 280;
+            g.strokeStyle = `rgba(244, 63, 94, ${0.45 + p * 0.55})`;
+            g.lineWidth = 2 + p * 4;
+            g.beginPath();
+            g.moveTo(mob.x, mob.y);
+            g.lineTo(ex, ey);
+            g.stroke();
+          } else if (pat === 'melee') {
+            g.fillStyle = `rgba(244, 63, 94, ${0.14 + p * 0.22})`;
+            g.strokeStyle = '#fb7185';
+            g.lineWidth = 2;
+            g.beginPath();
+            g.arc(mob.x, mob.y, 50, 0, Math.PI * 2);
+            g.fill();
+            g.stroke();
+          } else if (pat === 'charger' || pat === 'double_charge') {
+            const endX = mob.x + Math.cos(mob.aimAngle) * 195;
+            const endY = mob.y + Math.sin(mob.aimAngle) * 195;
+            g.strokeStyle = 'rgba(244, 63, 94, 0.88)';
+            g.lineWidth = 4;
+            g.setLineDash([10, 6]);
+            g.beginPath();
+            g.moveTo(mob.x, mob.y);
+            g.lineTo(endX, endY);
+            g.stroke();
+            g.setLineDash([]);
+          }
+          g.restore();
         }
-        g.closePath();
-        g.fill();
+
+        // 固有分子モデル本体を描画
+        AA.RIBBON.drawMobMolecule(g, mob, this.time);
 
         // ミニHPバー＆頭上レベル表示（Lv.XX）
-        g.shadowBlur = 0;
+        g.save();
         const hpRatio = Math.max(0, mob.hp / mob.maxHp);
-        g.fillStyle = 'rgba(0,0,0,0.65)';
-        g.fillRect(mob.x - 18, mob.y - 24, 36, 5);
+        g.fillStyle = 'rgba(0,0,0,0.68)';
+        g.fillRect(mob.x - 18, mob.y - 25, 36, 5);
         g.fillStyle = '#fb7185';
-        g.fillRect(mob.x - 18, mob.y - 24, 36 * hpRatio, 5);
+        g.fillRect(mob.x - 18, mob.y - 25, 36 * hpRatio, 5);
 
         const mobLv = mob.level || 1;
         const lvGap = Math.abs((player.level || 1) - mobLv);
@@ -1004,21 +1920,138 @@
         g.font = 'bold 10.5px monospace';
         g.textAlign = 'center';
         g.fillStyle = 'rgba(2, 10, 16, 0.72)';
-        g.fillRect(mob.x - 21, mob.y - 38, 42, 12);
+        g.fillRect(mob.x - 21, mob.y - 39, 42, 12);
         g.fillStyle = lvColor;
-        g.fillText(`Lv.${mobLv}`, mob.x, mob.y - 29);
+        g.fillText(`Lv.${mobLv}`, mob.x, mob.y - 30);
         g.restore();
       }
 
-      // 7. ドロップ原子粒子描画
+      // 6.5 敵の近接斬撃・ファン波・ドーナツパルス・電子レーザー描画
+      for (const sl of this.enemySlashes || []) {
+        const ratio = Math.max(0, sl.life / sl.maxLife);
+        g.save();
+        g.translate(sl.x, sl.y);
+        g.rotate(sl.angle);
+        g.globalAlpha = ratio;
+        if (sl.kind === 'fan') {
+          g.fillStyle = 'rgba(251, 113, 133, 0.38)';
+          g.strokeStyle = '#fda4af';
+          g.lineWidth = 4;
+          g.beginPath();
+          g.moveTo(0, 0);
+          g.arc(0, 0, sl.radius, -sl.halfAngle, sl.halfAngle);
+          g.closePath();
+          g.fill();
+          g.stroke();
+        } else if (sl.kind === 'donut') {
+          g.strokeStyle = '#38bdf8';
+          g.lineWidth = (sl.radius - sl.innerRadius) * 0.5 * ratio + 4;
+          g.shadowColor = '#38bdf8';
+          g.shadowBlur = 16;
+          g.beginPath();
+          g.arc(0, 0, (sl.radius + sl.innerRadius) * 0.5, 0, Math.PI * 2);
+          g.stroke();
+        } else if (sl.kind === 'scissor') {
+          g.strokeStyle = '#fde047';
+          g.lineWidth = 4;
+          g.shadowColor = '#e879f9';
+          g.shadowBlur = 12;
+          g.beginPath();
+          g.moveTo(8, -28 * ratio);
+          g.lineTo(52, 18 * ratio);
+          g.moveTo(8, 28 * ratio);
+          g.lineTo(52, -18 * ratio);
+          g.stroke();
+        } else {
+          g.strokeStyle = sl.color;
+          g.lineWidth = 7 * ratio + 2;
+          g.shadowColor = sl.color;
+          g.shadowBlur = 14;
+          g.lineCap = 'round';
+          g.beginPath();
+          g.arc(0, 0, sl.radius * (1.08 - ratio * 0.2), -1.1, 1.1);
+          g.stroke();
+        }
+        g.restore();
+      }
+      for (const bm of this.enemyBeams || []) {
+        const ratio = Math.max(0, bm.life / bm.maxLife);
+        g.save();
+        g.globalAlpha = ratio;
+        g.lineCap = 'round';
+        g.strokeStyle = '#38bdf8';
+        g.shadowColor = '#00f5d4';
+        g.shadowBlur = 18;
+        g.lineWidth = bm.width * ratio + 4;
+        g.beginPath();
+        g.moveTo(bm.x1, bm.y1);
+        g.lineTo(bm.x2, bm.y2);
+        g.stroke();
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = bm.width * 0.4 * ratio + 1;
+        g.stroke();
+        g.restore();
+      }
+
+      // 6.8 敵プロジェクタイル（プロトン弾・ラジカル拡散弾・重金属デバフ弾）描画
+      for (const pr of this.projectiles || []) {
+        g.save();
+        // 尾を引く軌跡エフェクト
+        if (pr.trail.length > 1) {
+          g.beginPath();
+          g.moveTo(pr.trail[0].x, pr.trail[0].y);
+          for (let i = 1; i < pr.trail.length; i++) g.lineTo(pr.trail[i].x, pr.trail[i].y);
+          g.lineTo(pr.x, pr.y);
+          g.strokeStyle =
+            pr.kind === 'proton_beam'
+              ? 'rgba(56, 189, 248, 0.55)'
+              : pr.kind === 'heavy_toxic'
+                ? 'rgba(168, 85, 247, 0.55)'
+                : 'rgba(251, 146, 60, 0.55)';
+          g.lineWidth = pr.radius * 1.1;
+          g.lineCap = 'round';
+          g.stroke();
+        }
+
+        const coreCol =
+          pr.kind === 'proton_beam'
+            ? '#38bdf8'
+            : pr.kind === 'heavy_toxic'
+              ? '#a855f7'
+              : '#fb923c';
+        const rimCol = pr.kind === 'proton_beam' ? '#fde047' : pr.kind === 'heavy_toxic' ? '#e879f9' : '#c084fc';
+        g.shadowColor = coreCol;
+        g.shadowBlur = 12;
+        g.fillStyle = '#ffffff';
+        g.beginPath();
+        g.arc(pr.x, pr.y, pr.radius, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = rimCol;
+        g.lineWidth = 2.6;
+        g.stroke();
+        g.restore();
+      }
+
+      // 7. ドロップ粒子・素材・レア補酵素オーブ描画
       for (const d of this.drops) {
         const bob = Math.sin(this.time * 6 + d.x) * 2.5;
         g.save();
-        g.shadowColor = d.color;
-        g.shadowBlur = 10;
-        g.fillStyle = d.color;
+        if (d.isRare) {
+          // レアドロップ：金色に脈動する発光スターオーブ
+          g.shadowColor = '#facc15';
+          g.shadowBlur = 16;
+          g.strokeStyle = '#fde047';
+          g.lineWidth = 2;
+          g.beginPath();
+          g.arc(d.x, d.y + bob, 11 + Math.sin(this.time * 8) * 1.8, 0, Math.PI * 2);
+          g.stroke();
+        } else {
+          g.shadowColor = d.color;
+          g.shadowBlur = 10;
+        }
+        g.fillStyle = d.isRare ? '#fde047' : d.color;
         g.beginPath();
-        g.arc(d.x, d.y + bob, 7.5, 0, Math.PI * 2);
+        g.arc(d.x, d.y + bob, d.kind === 'atom' ? 7.5 : 9, 0, Math.PI * 2);
         g.fill();
         g.shadowBlur = 0;
         g.fillStyle = '#041218';
@@ -1053,10 +2086,108 @@
       }
 
       g.restore();
+
+      // pH環境崩壊時の危険色ビネット（常時うっすら脈動）
+      const phSt = AA.DATA.evaluatePhStatus(player.envPh);
+      if (phSt.vignetteColor) {
+        const pAlpha = 0.65 + Math.sin(this.time * 4.5) * 0.25;
+        g.save();
+        g.globalAlpha = pAlpha;
+        const pg = g.createRadialGradient(vw / 2, vh / 2, 230, vw / 2, vh / 2, 540);
+        pg.addColorStop(0, 'rgba(0,0,0,0)');
+        pg.addColorStop(1, phSt.vignetteColor);
+        g.fillStyle = pg;
+        g.fillRect(0, 0, vw, vh);
+        g.restore();
+      }
+
+      // 被弾時の赤いエッジ衝撃フラッシュ（スクリーン座標）
+      if (this.damageFlash > 0) {
+        const a = Math.min(0.45, (this.damageFlash / 0.22) * 0.42);
+        g.save();
+        const vg = g.createRadialGradient(vw / 2, vh / 2, 190, vw / 2, vh / 2, 560);
+        vg.addColorStop(0, 'rgba(244, 63, 94, 0)');
+        vg.addColorStop(1, `rgba(244, 63, 94, ${a})`);
+        g.fillStyle = vg;
+        g.fillRect(0, 0, vw, vh);
+        g.restore();
+      }
+
+      // ミニマップ描画（常時リアルタイム更新）
+      const miniCanvas = document.getElementById('minimap-canvas');
+      if (miniCanvas && !ctx.hudHidden) {
+        this.drawMinimapTo(ctx, miniCanvas);
+      }
+    },
+
+    /** 指定キャンバスに現在エリアのミニマップ／拡大マップを描画 */
+    drawMinimapTo(ctx, canvas) {
+      const mctx = canvas.getContext('2d');
+      const player = ctx.player;
+      const area = AA.WORLD.AREAS[player.areaId];
+      if (!area) return;
+      const { MAP_W, MAP_H, TILE } = AA.WORLD;
+      const cw = canvas.width;
+      const ch = canvas.height;
+      const tw = cw / MAP_W;
+      const th = ch / MAP_H;
+
+      mctx.clearRect(0, 0, cw, ch);
+      for (let ty = 0; ty < MAP_H; ty++) {
+        for (let tx = 0; tx < MAP_W; tx++) {
+          const v = area.grid[ty][tx];
+          if (v === 1) mctx.fillStyle = '#1e3a4c';
+          else if (v === 2) mctx.fillStyle = '#0d3b3e';
+          else if (v === 4) mctx.fillStyle = '#2d1c3c';
+          else if (v === 5) mctx.fillStyle = '#9a3412';
+          else if (v === 6) mctx.fillStyle = '#3f6212';
+          else if (v === 7) mctx.fillStyle = '#581c87';
+          else if (v === 8) mctx.fillStyle = '#312e81';
+          else mctx.fillStyle = '#07141f';
+          mctx.fillRect(tx * tw, ty * th, Math.ceil(tw), Math.ceil(th));
+        }
+      }
+
+      const dot = (wx, wy, col, r) => {
+        mctx.fillStyle = col;
+        mctx.beginPath();
+        mctx.arc((wx / (MAP_W * TILE)) * cw, (wy / (MAP_H * TILE)) * ch, r, 0, Math.PI * 2);
+        mctx.fill();
+      };
+
+      const dotScale = cw > 200 ? 1.7 : 1.0;
+      for (const obj of area.objects || []) {
+        if (!player.openedObjects[obj.id]) dot(obj.x, obj.y, '#38bdf8', 2.4 * dotScale);
+      }
+      for (const npc of area.npcs || []) {
+        if (npc.id === 'lost_glu_npc' && player.quests.lost_glu === 'completed') continue;
+        dot(npc.x, npc.y, '#facc15', 2.4 * dotScale);
+      }
+      for (const p of area.portals || []) {
+        dot(p.x, p.y, '#c084fc', 3.0 * dotScale);
+      }
+      if (area.bossTrigger) {
+        const b = AA.DATA.BOSSES[area.bossTrigger.bossId];
+        if (b && !player.flags[b.rewards.unlockFlag]) {
+          dot(area.bossTrigger.x, area.bossTrigger.y, '#e879f9', 3.6 * dotScale);
+        }
+      }
+      for (const mob of this.mobs || []) {
+        if (mob.alive) dot(mob.x, mob.y, '#fb7185', 2.0 * dotScale);
+      }
+      dot(player.x, player.y, '#34d399', 3.0 * dotScale);
     },
 
     handleKeyDown(ctx, e) {
       this.keys[e.code] = true;
+
+      if (ctx.worldMapOpen) {
+        if (e.code === 'KeyM' || e.code === 'Escape') {
+          e.preventDefault();
+          ctx.toggleWorldMap(false);
+        }
+        return;
+      }
 
       if (this.dialogue) {
         if (e.code === 'Enter' || e.code === 'KeyZ' || e.code === 'Space') {
@@ -1066,12 +2197,51 @@
         return;
       }
 
+      if (e.code === 'Digit1') { e.preventDefault(); ctx.useHotbarSlot(0); return; }
+      if (e.code === 'Digit2') { e.preventDefault(); ctx.useHotbarSlot(1); return; }
+      if (e.code === 'Digit3') { e.preventDefault(); ctx.useHotbarSlot(2); return; }
+      if (e.code === 'Digit4') { e.preventDefault(); ctx.useHotbarSlot(3); return; }
+      if (e.code === 'KeyM') { e.preventDefault(); ctx.toggleWorldMap(); return; }
+
       if (e.code === 'Space') {
         e.preventDefault();
         this.triggerFieldAttack(ctx);
       } else if (e.code === 'Enter' || e.code === 'KeyZ') {
         e.preventDefault();
         this.interactNearby(ctx);
+      } else if (e.code === 'KeyR') {
+        e.preventDefault();
+        const repaired = ctx.repairHBond(false);
+        if (repaired > 0) {
+          for (let k = 0; k < 10; k++) {
+            const a = (k / 10) * Math.PI * 2;
+            this.particles.push({
+              x: ctx.player.x,
+              y: ctx.player.y,
+              vx: Math.cos(a) * 85,
+              vy: Math.sin(a) * 85,
+              life: 0.4,
+              maxLife: 0.4,
+              r: 3.2,
+              color: '#00f5d4',
+            });
+          }
+        }
+      } else if (e.code === 'KeyB') {
+        e.preventDefault();
+        const neutralized = ctx.usePhBufferQuick();
+        if (neutralized) {
+          if (!this.phLeakRipples) this.phLeakRipples = [];
+          this.phLeakRipples.push({
+            x: ctx.player.x,
+            y: ctx.player.y,
+            radius: 8,
+            maxRadius: 110,
+            color: '#34d399',
+            life: 0.85,
+            maxLife: 0.85,
+          });
+        }
       } else if (e.code === 'KeyH' || e.code === 'Tab') {
         e.preventDefault();
         ctx.toggleFieldHud();

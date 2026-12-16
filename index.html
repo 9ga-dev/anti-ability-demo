@@ -47,6 +47,10 @@
         <div class="bar-track exp-track"><div id="hud-exp-fill" class="bar-fill exp-fill"></div></div>
         <span id="hud-exp-text" class="exp-val">0/48</span>
       </div>
+      <div class="bio-env-row">
+        <span id="hud-hbond-pill" class="env-pill ok" title="Rキーで原子消費修復">H結合 11/11</span>
+        <span id="hud-ph-pill" class="env-pill ok" title="BキーでpH緩衝液を使用">pH 7.4 正常</span>
+      </div>
       <div id="hud-traits-row" class="traits-row"></div>
     </aside>
 
@@ -72,8 +76,36 @@
       </div>
     </aside>
 
+    <!-- 右上ミニマップ（FIELD状態で表示・Hキー連動） -->
+    <div id="minimap-box" class="rpg-panel minimap-box hidden" title="Mキーで全体マップ拡大">
+      <canvas id="minimap-canvas" width="144" height="104"></canvas>
+      <div class="minimap-footer">
+        <span id="minimap-label">Stage 1</span>
+        <span>[M] 全体</span>
+      </div>
+    </div>
+
     <!-- 通知トースト -->
     <div id="toast-container"></div>
+
+    <!-- マイクラ風 リアルタイムアクションログ（画面左下・操作バーの少し上） -->
+    <div id="action-chat-log" class="action-chat-log hidden" aria-live="polite"></div>
+
+    <!-- マイクラ風 クイックアイテム・ホットバー（1〜4キー即時使用・Hキー連動） -->
+    <div id="hotbar" class="hotbar hidden">
+      <button class="hotbar-slot" data-slot="0" title="[1] ATPカプセルを即時使用">
+        <span class="slot-key">1</span><span class="slot-icon">⚡</span><span class="slot-name">ATP</span><span id="hb-cnt-0" class="slot-count">0</span>
+      </button>
+      <button class="hotbar-slot" data-slot="1" title="[2] pH緩衝液を即時使用">
+        <span class="slot-key">2</span><span class="slot-icon">🧪</span><span class="slot-name">pH緩衝</span><span id="hb-cnt-1" class="slot-count">0</span>
+      </button>
+      <button class="hotbar-slot" data-slot="2" title="[3] 分子シャペロンを即時使用">
+        <span class="slot-key">3</span><span class="slot-icon">🔧</span><span class="slot-name">シャペロン</span><span id="hb-cnt-2" class="slot-count">0</span>
+      </button>
+      <button class="hotbar-slot" data-slot="3" title="[4] プロテアーゼ阻害薬を即時使用">
+        <span class="slot-key">4</span><span class="slot-icon">⚔</span><span class="slot-name">阻害薬</span><span id="hb-cnt-3" class="slot-count">0</span>
+      </button>
+    </div>
 
     <!-- 下部 レトロRPGウィンドウ（会話 / フィールドガイド / バトルコマンド） -->
     <section id="bottom-window" class="rpg-panel hidden">
@@ -95,9 +127,12 @@
         <div id="field-log-line" class="field-log">細胞質の村へようこそ！ WASD/矢印で移動、Enter/Zで会話、Spaceでリボン攻撃。</div>
         <div class="controls-strip">
           <span><kbd>WASD/矢印</kbd> 移動</span>
-          <span><kbd>Shift</kbd> ダッシュ</span>
           <span><kbd>Space</kbd> 攻撃</span>
-          <span><kbd>Enter/Z</kbd> 話す・調べる</span>
+          <span><kbd>Enter/Z</kbd> 話す・宝箱</span>
+          <span><kbd>1-4</kbd> アイテム</span>
+          <span><kbd>R</kbd> H修復</span>
+          <span><kbd>B</kbd> pH中和</span>
+          <span><kbd>M</kbd> 全体マップ</span>
           <span><kbd>Esc/X</kbd> メニュー</span>
           <span><kbd>H/Tab</kbd> UI切替</span>
         </div>
@@ -140,7 +175,38 @@
             <li><strong>ボス戦（ターン制）</strong>：ボスの「変性予兆」に合わせて防御スキルや「アンチアビリティ」で対抗！</li>
             <li><strong>メニュー開閉</strong>：<kbd>Esc</kbd> または <kbd>X</kbd>（レシピ帳・構造進化・補酵素装備・図鑑）</li>
             <li><strong>フィールドHUD表示切替</strong>：<kbd>H</kbd> または <kbd>Tab</kbd> でUIを一括非表示／再表示</li>
+            <li><strong>構造修復 &amp; 環境中和</strong>：<kbd>R</kbd> で原子消費して水素結合修復、<kbd>B</kbd> でpH緩衝液をクイック使用</li>
+            <li><strong>探索便利機能</strong>：<kbd>M</kbd> で全8ステージ全体マップ、<kbd>1</kbd>〜<kbd>4</kbd> でホットバーアイテム即時使用</li>
           </ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- 全体マップオーバーレイ（Mキーで開閉） -->
+    <div id="world-map-overlay" class="full-overlay hidden">
+      <div class="world-map-shell rpg-panel">
+        <header class="menu-header">
+          <div class="menu-title-group">
+            <h2>🗺 全8ステージ接続図 ＆ 現在エリア拡大マップ</h2>
+          </div>
+          <button id="btn-close-worldmap" class="mini-btn accent">✕ とじる (M / Esc)</button>
+        </header>
+        <div class="world-map-body">
+          <div id="world-stage-list" class="world-stage-grid"></div>
+          <div class="world-zoom-pane">
+            <canvas id="world-map-canvas" width="396" height="286"></canvas>
+            <div class="map-legend">
+              <span><i style="background:#34d399"></i>自分</span>
+              <span><i style="background:#fb7185"></i>敵</span>
+              <span><i style="background:#facc15"></i>NPC</span>
+              <span><i style="background:#38bdf8"></i>宝箱</span>
+              <span><i style="background:#c084fc"></i>ボス/門</span>
+              <span><i style="background:#f97316"></i>高熱</span>
+              <span><i style="background:#84cc16"></i>強酸</span>
+              <span><i style="background:#a855f7"></i>強アルカリ</span>
+              <span><i style="background:#4f46e5"></i>高粘度</span>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -162,7 +228,7 @@
         <nav id="menu-tabs" class="menu-tabs">
           <button class="menu-tab active" data-tab="status">ステータス</button>
           <button class="menu-tab" data-tab="ribosome">レシピ帳（配列合成）</button>
-          <button class="menu-tab" data-tab="folding">構造進化</button>
+          <button class="menu-tab" data-tab="folding">構造進化・修復</button>
           <button class="menu-tab" data-tab="coenzyme">補酵素装備</button>
           <button class="menu-tab" data-tab="quests">クエスト</button>
           <button class="menu-tab" data-tab="glossary">分子メモ図鑑</button>

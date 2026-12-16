@@ -22,6 +22,9 @@
       this.boss = {
         ...bossData,
         hp: bossData.maxHp,
+        maxDomain: bossData.maxDomain || 120,
+        domainHp: bossData.maxDomain || 120,
+        breakTurns: 0,
         hitFlash: 0,
         telegraphing: false,
         stunnedTurns: 0,
@@ -38,10 +41,12 @@
 
       const stats = AA.DATA.computePlayerStats(ctx.player);
       const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, bossData.maxHp);
+      const lvGapMod = AA.DATA.getBossLevelGapModifiers(ctx.player.level || 1, bossData.recommendedLv || 1);
 
       // バトル中の一時バフ・デバフ（変性状態）
       this.buffs = {
         defShieldTurns: stats.autoBarrier ? 2 : 0, // EFハンド＋Ca2+ で開幕自動バリア
+        regenTurns: 0,         // インスリン持続再生
         chargeReady: false,    // 疎水コア圧縮（次攻撃2.2倍）
         atkBoostTurns: 0,      // 触媒オーバードライブ
         denaturedTurns: 0,     // 変性（攻防ダウン）
@@ -53,17 +58,24 @@
       ctx.unlockGlossary('competitive_inhibition');
 
       this.addLog(bossData.introText, 'warn');
+      this.addLog(`🛡 外殻制御ドメイン展開中（被ダメ50%カット）｜弱点：${bossData.weaknessLabel || '競合阻害'}`, 'info');
       if (scaleMod.isWalled) {
         this.addLog(
-          `🧱 警告【単位の壁】現在 ${scaleMod.playerUnit} 帯 vs ボス ${scaleMod.enemyUnit} 帯！与ダメ1/100・被ダメ10倍になるため、進化・レシピ完成後の再戦を推奨！`,
+          `🧱 警告【単位の壁】現在 ${scaleMod.playerUnit} 帯 vs ボス ${scaleMod.enemyUnit} 帯！与ダメ1/100・被ダメ10倍！`,
+          'warn'
+        );
+      }
+      if (lvGapMod.penalized) {
+        this.addLog(
+          `⚠ 警告【格上ボス補正】推奨Lv.${bossData.recommendedLv} に対し Lv差${lvGapMod.gap}！与ダメ-${Math.round((1 - lvGapMod.dmgOutMult) * 100)}%・被ダメ+${Math.round((lvGapMod.dmgInMult - 1) * 100)}%！`,
           'warn'
         );
       }
       if (stats.autoBarrier) {
         this.addLog('✨ EFハンド＋Ca²⁺共鳴：自動防御バリアが展開された！', 'good');
       }
-      if (stats.immuneAllStatus) {
-        this.addLog('✨ GFP 緑色蛍光バリア展開中：すべての変性・スキル封印を完全無効化！', 'good');
+      if (stats.statusReduce50) {
+        this.addLog('✨ GFP 緑色蛍光：状態異常確率＆変性ダメージを50%軽減！', 'good');
       }
       this.addLog('コマンドを選択しよう！（矢印/WASD＋Enter、またはクリック）', 'info');
       this.renderCommandUI(ctx);
@@ -208,14 +220,16 @@
             run: () => {},
           });
         } else {
+          const phMult = AA.DATA.evaluatePhStatus(p.envPh).atpCostMult;
           for (const sk of skills) {
-            const enough = p.atp >= sk.atpCost;
+            const effCost = Math.round(sk.atpCost * phMult);
+            const enough = p.atp >= effCost;
             options.push({
               label: sk.name,
               desc: sk.desc,
-              cost: `ATP ${sk.atpCost}`,
+              cost: phMult > 1 ? `ATP ${effCost}(pH↑)` : `ATP ${effCost}`,
               disabled: !enough,
-              run: () => this.performPlayerAction(ctx, { type: 'SKILL', skill: sk }),
+              run: () => this.performPlayerAction(ctx, { type: 'SKILL', skill: { ...sk, effAtpCost: effCost } }),
             });
           }
         }
@@ -298,24 +312,48 @@
         this.buffs.chargeReady = false;
       }
 
-      // 補酵素・レシピの会心＆単位スケール補正
+      // 補酵素・レシピの会心＆単位スケール補正＆格上ボスレベル補正＆ドメインブレイク補正
       const hasFAD = (p.equippedCoenzymes || []).includes('FAD');
       const hasNAD = (p.equippedCoenzymes || []).includes('NAD_PLUS');
       const hasZinc = (p.equippedCoenzymes || []).includes('ZINC_ION');
       const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, this.boss.maxHp);
+      const lvGapMod = AA.DATA.getBossLevelGapModifiers(p.level || 1, this.boss.recommendedLv || 1);
+      const domainDamageMult = this.boss.breakTurns > 0 ? 2.5 : this.boss.domainHp > 0 ? 0.5 : 1.0;
+
       const critChance = Math.min(0.85, stats.critBonus + (hasFAD ? 0.28 : 0));
       const isCrit = Math.random() < critChance;
       const critMult = isCrit ? 1.45 : 1.0;
 
-      const calcDamage = (power = 1.0, pierce = false) => {
-        const raw = stats.atk * power * atkMult * critMult * (0.94 + Math.random() * 0.14);
+      const calcDamage = (power = 1.0, pierce = false, forceCrit = false) => {
+        const cMult = forceCrit ? 1.55 : critMult;
+        const raw = stats.atk * power * atkMult * cMult * (0.94 + Math.random() * 0.14);
         const mitigation = pierce ? 0 : this.boss.def * 0.45;
         const baseDmg = Math.max(Math.round(stats.atk * 0.25), Math.round(raw - mitigation));
-        return Math.max(1, Math.round(baseDmg * scaleMod.dmgOutMult));
+        return Math.max(1, Math.round(baseDmg * scaleMod.dmgOutMult * lvGapMod.dmgOutMult * domainDamageMult));
+      };
+
+      const applyDomainHit = (baseDomainDmg, trait = null) => {
+        if (this.boss.domainHp <= 0) return;
+        const weakBonus =
+          trait === 'restriction' || trait === 'anti' || (trait && trait === this.boss.weakness)
+            ? 1.9
+            : 1.0;
+        const dHit = Math.round(baseDomainDmg * weakBonus);
+        this.boss.domainHp = Math.max(0, this.boss.domainHp - dHit);
+        if (this.boss.domainHp === 0) {
+          this.boss.breakTurns = 2;
+          this.boss.stunnedTurns = Math.max(this.boss.stunnedTurns, 2);
+          this.boss.telegraphing = false;
+          ctx.audio.playLevelUp();
+          this.shakeTimer = 0.42;
+          this.spawnEffect(640, 155, '#fde047', '💥 DOMAIN BREAK! 2.5x!');
+          this.addLog('💥 ドメインブレイク！ボスの外殻が弾け飛び、活性中心が露出した！（2ターン行動不能＆被ダメ2.5倍！）', 'good');
+        }
       };
 
       if (action.type === 'ATTACK') {
         const chainScale = 1 + Math.min(p.chain.length, 14) * 0.06;
+        applyDomainHit(18, null);
         const dmg = calcDamage(chainScale, false);
         this.dealBossDamage(ctx, dmg, isCrit ? '★会心！' : '');
         this.addLog(
@@ -324,7 +362,7 @@
         );
       } else if (action.type === 'SKILL') {
         const sk = action.skill;
-        p.atp = Math.max(0, p.atp - sk.atpCost);
+        p.atp = Math.max(0, p.atp - (sk.effAtpCost || sk.atpCost));
         const skillBoost = hasNAD ? 1.35 : 1.0;
 
         if (sk.type === 'buff_def') {
@@ -345,20 +383,33 @@
           ctx.audio.playHeal();
           this.spawnEffect(240, 320, '#34d399', `+${formatMol(heal)}`);
           this.addLog(`「${sk.name}」発動！構造が安定し HPが ${formatMol(heal)} 回復！`, 'good');
+        } else if (sk.type === 'regen_heal') {
+          const heal = Math.round(stats.maxHp * sk.healRatio);
+          p.hp = Math.min(stats.maxHp, p.hp + heal);
+          this.buffs.regenTurns = 3;
+          ctx.audio.playHeal();
+          this.spawnEffect(240, 320, '#6ee7b7', 'INSULIN REGEN!');
+          this.addLog(`「${sk.name}」発動！HP+${formatMol(heal)}＆3ターン毎ターンHP20%持続再生！`, 'good');
+        } else if (sk.type === 'light_burst') {
+          applyDomainHit(42, sk.trait);
+          const dmg = calcDamage(sk.power * skillBoost, true, true);
+          ctx.audio.playRefold();
+          this.dealBossDamage(ctx, dmg, '✨光必中!');
+          this.addLog(`✨ ルシフェラーゼ「${sk.name}」！生物発光の必中会心で ${formatMol(dmg)} の大ダメージ！`, 'good');
         } else if (sk.type === 'cleave_dispel') {
-          // 制限酵素 EcoRI 専用必殺：パリンドローム二本鎖切断
+          applyDomainHit(52, 'restriction');
           const dmg = calcDamage(sk.power * skillBoost, true);
           let extraMsg = '';
           if (this.boss.telegraphing) {
             this.boss.telegraphing = false;
-            this.boss.stunnedTurns = 1;
+            this.boss.stunnedTurns = Math.max(this.boss.stunnedTurns, 1);
             extraMsg = 'さらに敵の予兆・強化を完全に断ち切った！';
           }
           ctx.audio.playRefold();
           this.dealBossDamage(ctx, dmg, 'GAATTC切断!');
           this.addLog(`✂ EcoRI「${sk.name}」！防御を完全切断し ${formatMol(dmg)} の超ダメージ！${extraMsg}`, 'good');
         } else if (sk.type === 'debuff_multi') {
-          // 制限酵素 BamHI / HindIII 専用：粘着末端スラッシュ
+          applyDomainHit(44, 'restriction');
           let total = 0;
           for (let h = 0; h < sk.hits; h++) {
             total += calcDamage(sk.powerPerHit * skillBoost, true);
@@ -367,6 +418,7 @@
           this.dealBossDamage(ctx, total, '粘着末端2連!');
           this.addLog(`✂ 「${sk.name}」発動！2連貫通で ${formatMol(total)} ダメージ＆2ターン敵攻撃力30%ダウン！`, 'good');
         } else if (sk.type === 'multi') {
+          applyDomainHit(34, sk.trait);
           let total = 0;
           for (let h = 0; h < sk.hits; h++) {
             total += calcDamage(sk.powerPerHit * skillBoost, false);
@@ -374,15 +426,17 @@
           this.dealBossDamage(ctx, total, `${sk.hits}HIT!`);
           this.addLog(`「${sk.name}」発動！${sk.hits}連撃で合計 ${formatMol(total)} の大ダメージ！`, 'good');
         } else {
+          applyDomainHit(32, sk.trait);
           const dmg = calcDamage(sk.power * skillBoost, Boolean(sk.pierce));
           this.dealBossDamage(ctx, dmg, sk.pierce ? '防御貫通!' : '');
           this.addLog(`「${sk.name}」発動！化学反応で ${formatMol(dmg)} のダメージ！`, 'good');
         }
       } else if (action.type === 'COMPETITIVE_INHIBITION') {
         p.atp = Math.max(0, p.atp - 10);
+        applyDomainHit(48, 'anti');
         if (this.boss.telegraphing) {
           this.boss.telegraphing = false;
-          this.boss.stunnedTurns = 1;
+          this.boss.stunnedTurns = Math.max(this.boss.stunnedTurns, 1);
           const counterPower = hasZinc ? 2.1 : 1.55;
           const dmg = calcDamage(counterPower, true);
           ctx.audio.playRefold();
@@ -392,21 +446,23 @@
             'good'
           );
         } else {
-          const dmg = calcDamage(0.85, true);
+          const dmg = calcDamage(0.95, true);
           ctx.audio.playAttack();
-          this.dealBossDamage(ctx, dmg, '牽制阻害');
-          this.addLog(`競合阻害でボスの活性部位を牽制し、${formatMol(dmg)} のダメージ！（予兆ターンに使うと大技を封じられるぞ）`, 'info');
+          this.dealBossDamage(ctx, dmg, 'ドメイン阻害');
+          this.addLog(`競合阻害でボスの制御ドメインを大きく削り、${formatMol(dmg)} のダメージ！`, 'info');
         }
       } else if (action.type === 'REFOLD') {
         p.atp = Math.max(0, p.atp - 8);
         this.buffs.denaturedTurns = 0;
         this.buffs.skillSealedTurns = 0;
+        const maxH = AA.DATA.computeMaxHBonds(p);
+        p.hBonds = Math.min(maxH, (Number.isFinite(p.hBonds) ? p.hBonds : maxH) + 3);
         const healRatio = hasZinc ? 0.55 : 0.4;
         const heal = Math.round(stats.maxHp * healRatio);
         p.hp = Math.min(stats.maxHp, p.hp + heal);
         ctx.audio.playRefold();
         this.spawnEffect(240, 320, '#00f5d4', 'REFOLDED!');
-        this.addLog(`✨ 再フォールディング完了！変性・スキル封印をすべて修復し、HPが ${formatMol(heal)} 回復した！`, 'good');
+        this.addLog(`✨ 再フォールディング完了！変性・封印を修復し水素結合も回復(${p.hBonds}/${maxH})、HP+${formatMol(heal)}！`, 'good');
       } else if (action.type === 'ITEM') {
         const it = action.item;
         p.items[it.id] = Math.max(0, (p.items[it.id] || 0) - 1);
@@ -415,13 +471,36 @@
           p.atp = stats.maxAtp;
           this.spawnEffect(240, 320, '#38bdf8', 'ATP FULL!');
           this.addLog('ATPカプセルを使用！MP(ATP)が全回復した！', 'good');
-        } else if (it.id === 'BUFFER_SOLUTION') {
-          const heal = Math.round(stats.maxHp * 0.65);
+        } else if (it.id === 'MOLECULAR_CHAPERONE') {
+          const heal = Math.round(stats.maxHp * 0.45);
           p.hp = Math.min(stats.maxHp, p.hp + heal);
           this.buffs.denaturedTurns = 0;
           this.buffs.skillSealedTurns = 0;
+          this.buffs.defShieldTurns = Math.max(this.buffs.defShieldTurns, 2);
+          this.spawnEffect(240, 320, '#fde047', 'CHAPERONE!');
+          this.addLog(`分子シャペロンを使用！変性を修復・HP+${formatMol(heal)}・2ターン防御バリア展開！`, 'good');
+        } else if (it.id === 'PH_BUFFER') {
+          const heal = Math.round(stats.maxHp * 0.55);
+          p.hp = Math.min(stats.maxHp, p.hp + heal);
+          p.envPh = 7.4;
+          this.buffs.denaturedTurns = 0;
+          this.buffs.skillSealedTurns = 0;
+          this.buffs.defShieldTurns = Math.max(this.buffs.defShieldTurns, 3);
+          this.spawnEffect(240, 320, '#6ee7b7', 'pH 7.4!');
+          this.addLog(`pH緩衝液を使用！周辺pHを7.4へ中和・変性完全解除・HP+${formatMol(heal)}＆3ターン構造保護！`, 'good');
+        } else if (it.id === 'PROTEASE_INHIBITOR') {
+          const dmg = calcDamage(1.6, true);
+          this.boss.atkDebuffTurns = 3;
+          this.dealBossDamage(ctx, dmg, '阻害薬!');
+          this.addLog(`プロテアーゼ阻害薬を投下！${formatMol(dmg)}の貫通ダメージ＆3ターン敵攻撃力35%低下！`, 'good');
+        } else if (it.id === 'BUFFER_SOLUTION') {
+          const heal = Math.round(stats.maxHp * 0.65);
+          p.hp = Math.min(stats.maxHp, p.hp + heal);
+          p.envPh = 7.4;
+          this.buffs.denaturedTurns = 0;
+          this.buffs.skillSealedTurns = 0;
           this.spawnEffect(240, 320, '#34d399', `+${formatMol(heal)}`);
-          this.addLog(`安定化バッファーを使用！HPが ${formatMol(heal)} 回復し、変性状態が解除された！`, 'good');
+          this.addLog(`安定化バッファーを使用！HPが ${formatMol(heal)} 回復し、変性＆pH異常が解除された！`, 'good');
         } else if (it.id === 'CATALYST_BOOST') {
           this.buffs.atkBoostTurns = 3;
           p.atp = Math.min(stats.maxAtp, p.atp + 20);
@@ -457,28 +536,41 @@
       const p = ctx.player;
       const stats = AA.DATA.computePlayerStats(p);
       const scaleMod = AA.DATA.getUnitScaleModifiers(stats.maxHp, this.boss.maxHp);
+      const lvGapMod = AA.DATA.getBossLevelGapModifiers(p.level || 1, this.boss.recommendedLv || 1);
       const bossAtkDebuff = this.boss.atkDebuffTurns > 0 ? 0.7 : 1.0;
+      const incomingMult = scaleMod.dmgInMult * lvGapMod.dmgInMult;
       const { formatMol } = AA.DATA;
 
       if (this.boss.stunnedTurns > 0) {
         this.boss.stunnedTurns--;
-        this.addLog(`${this.boss.name} は構造が断ち切られ、動けない！`, 'info');
+        this.addLog(`${this.boss.name} は構造が破壊され、動けない！`, 'info');
       } else if (this.boss.telegraphing) {
-        // ボスの必殺アンチアビリティ発動！
         this.boss.telegraphing = false;
         let dmg = this.boss.atk * bossAtkDebuff * this.boss.antiMult;
         const shieldMult = this.buffs.defShieldTurns > 0 ? 0.52 : 1.0;
-        const resistMult = 1 - stats.denatureResist * 0.65;
-        dmg = Math.max(Math.round(stats.maxHp * 0.08), Math.round((dmg - stats.def * 0.4) * shieldMult * resistMult));
-        dmg = Math.round(dmg * scaleMod.dmgInMult);
+        const heatResMult = this.boss.isHeatBoss && stats.heatImmune ? 0.45 : 1.0;
+        const gfpDmgMult = stats.statusReduce50 ? 0.65 : 1.0;
+        const resistMult = 1 - stats.denatureResist * 0.55;
+        dmg = Math.max(Math.round(stats.maxHp * 0.08), Math.round((dmg - stats.def * 0.4) * shieldMult * resistMult * heatResMult * gfpDmgMult));
+        dmg = Math.round(dmg * incomingMult);
 
         p.hp = Math.max(0, p.hp - dmg);
         this.shakeTimer = 0.35;
         ctx.audio.playDenature();
         this.spawnEffect(240, 310, '#fb7185', scaleMod.isWalled ? `格差×10! -${formatMol(dmg)}` : `変性! -${formatMol(dmg)}`);
 
-        if (stats.immuneAllStatus) {
-          this.addLog(`✨ ${this.boss.name} の『${this.boss.antiName}』！（${formatMol(dmg)}ダメージ）だが GFP の緑色蛍光が変性・封印を完全無効化！`, 'good');
+        const heatProtected = this.boss.isHeatBoss && stats.heatImmune;
+        const gfpResisted = stats.statusReduce50 && Math.random() < 0.5;
+        if (!heatProtected && !gfpResisted && stats.currentHBonds > 0) {
+          const lostH = this.buffs.defShieldTurns > 0 ? 1 : 2;
+          p.hBonds = Math.max(0, stats.currentHBonds - lostH);
+          this.addLog(`💥 ボスの変性衝撃で水素結合が ${lostH}本 ちぎれた！（残り ${p.hBonds}/${stats.maxHBonds}）`, 'warn');
+        }
+
+        if (heatProtected) {
+          this.addLog(`🔥 タキポリメラーゼ耐熱無敵！熱変性デバフを完全無効化した！（被ダメ ${formatMol(dmg)}）`, 'good');
+        } else if (gfpResisted) {
+          this.addLog(`✨ GFP 緑色蛍光（50%耐性発動）！${this.boss.name} の状態異常を弾いた！（被ダメ ${formatMol(dmg)}）`, 'good');
         } else if (this.boss.antiEffect === 'seal_skills') {
           this.buffs.skillSealedTurns = 2;
           this.addLog(`💥 ${this.boss.name} の『${this.boss.antiName}』！${formatMol(dmg)} のダメージ＆スキルが2ターン封印された！`, 'warn');
@@ -492,11 +584,10 @@
           this.addLog(`☢ ${this.boss.name} の『${this.boss.antiName}』！${formatMol(dmg)} の大ダメージ＆変性・スキル封印！`, 'warn');
         }
       } else {
-        // 通常攻撃
         const shieldMult = this.buffs.defShieldTurns > 0 ? 0.55 : 1.0;
         const denaturePenalty = this.buffs.denaturedTurns > 0 ? 1.25 : 1.0;
         const raw = this.boss.atk * bossAtkDebuff * (0.9 + Math.random() * 0.2) * shieldMult * denaturePenalty;
-        const dmg = Math.round(Math.max(Math.round(stats.maxHp * 0.04), Math.round(raw - stats.def * 0.55)) * scaleMod.dmgInMult);
+        const dmg = Math.round(Math.max(Math.round(stats.maxHp * 0.04), Math.round(raw - stats.def * 0.55)) * incomingMult);
         p.hp = Math.max(0, p.hp - dmg);
         this.shakeTimer = 0.2;
         ctx.audio.playDamage();
@@ -538,11 +629,27 @@
         this.addLog(`✨ 補酵素パッシブ効果：HP +${formatMol(regenHp)}、ATP +${stats.atpRegen} 回復！`, 'info');
       }
 
+      if (this.buffs.regenTurns > 0) {
+        const reg = Math.round(stats.maxHp * 0.2);
+        p.hp = Math.min(stats.maxHp, p.hp + reg);
+        this.buffs.regenTurns--;
+        this.addLog(`✨ インスリン持続再生：HP +${formatMol(reg)} 回復！`, 'good');
+      }
+
       if (this.buffs.defShieldTurns > 0) this.buffs.defShieldTurns--;
       if (this.buffs.atkBoostTurns > 0) this.buffs.atkBoostTurns--;
       if (this.buffs.denaturedTurns > 0) this.buffs.denaturedTurns--;
       if (this.buffs.skillSealedTurns > 0) this.buffs.skillSealedTurns--;
       if (this.boss.atkDebuffTurns > 0) this.boss.atkDebuffTurns--;
+
+      // 部位破壊ブレイクの経過（終了したら外殻ドメイン70%で再構築）
+      if (this.boss.breakTurns > 0) {
+        this.boss.breakTurns--;
+        if (this.boss.breakTurns === 0) {
+          this.boss.domainHp = Math.round(this.boss.maxDomain * 0.7);
+          this.addLog(`🛡 ${this.boss.name} の制御ドメインが再形成された！`, 'warn');
+        }
+      }
 
       // EFハンド＋Ca2+ の3ターン毎自動防御バリア展開
       if (stats.autoBarrier && this.turn % 3 === 0 && this.buffs.defShieldTurns === 0) {
@@ -677,38 +784,56 @@
         this.time,
         1.75,
         this.boss.telegraphing,
-        this.boss.hitFlash
+        this.boss.hitFlash,
+        this.boss.breakTurns > 0
       );
 
-      // ボス HP バー（上部中央）
-      const barW = 330;
-      const barX = 315;
-      const barY = 22;
-      g.fillStyle = 'rgba(6, 18, 28, 0.88)';
-      g.strokeStyle = '#fb7185';
-      g.lineWidth = 1.5;
+      // ボス HP バー ＋ 外殻制御ドメインゲージ（上部中央）
+      const barW = 350;
+      const barX = 305;
+      const barY = 16;
+      g.fillStyle = 'rgba(6, 18, 28, 0.9)';
+      g.strokeStyle = this.boss.breakTurns > 0 ? '#fde047' : '#fb7185';
+      g.lineWidth = 1.6;
       g.beginPath();
-      g.roundRect(barX, barY, barW, 56, 8);
+      g.roundRect(barX, barY, barW, 76, 8);
       g.fill();
       g.stroke();
 
       g.fillStyle = '#ffffff';
-      g.font = 'bold 14px sans-serif';
+      g.font = 'bold 13.5px sans-serif';
       g.textAlign = 'left';
-      g.fillText(`${this.boss.name}`, barX + 12, barY + 20);
+      g.fillText(`${this.boss.name} (推奨Lv.${this.boss.recommendedLv || 10})`, barX + 12, barY + 19);
       g.fillStyle = '#fda4af';
       g.font = '11px monospace';
       g.textAlign = 'right';
-      g.fillText(`${formatMol(this.boss.hp)} / ${formatMol(this.boss.maxHp)}`, barX + barW - 12, barY + 20);
+      g.fillText(`${formatMol(this.boss.hp)} / ${formatMol(this.boss.maxHp)}`, barX + barW - 12, barY + 19);
 
       const ratio = Math.max(0, this.boss.hp / this.boss.maxHp);
       g.fillStyle = '#1e293b';
-      g.fillRect(barX + 12, barY + 30, barW - 24, 12);
+      g.fillRect(barX + 12, barY + 26, barW - 24, 11);
       const hpG = g.createLinearGradient(barX + 12, 0, barX + barW - 12, 0);
       hpG.addColorStop(0, '#e11d48');
       hpG.addColorStop(1, '#fb923c');
       g.fillStyle = hpG;
-      g.fillRect(barX + 12, barY + 30, (barW - 24) * ratio, 12);
+      g.fillRect(barX + 12, barY + 26, (barW - 24) * ratio, 11);
+
+      // 外殻制御ドメイン耐久ゲージ
+      const domRatio = Math.max(0, this.boss.domainHp / Math.max(1, this.boss.maxDomain));
+      g.fillStyle = this.boss.breakTurns > 0 ? '#fde047' : '#7dd3fc';
+      g.font = 'bold 10.5px monospace';
+      g.textAlign = 'left';
+      g.fillText(
+        this.boss.breakTurns > 0
+          ? `💥 活性中心露出！(与ダメ2.5倍 / 残${this.boss.breakTurns}T)`
+          : `🛡 制御ドメイン (${this.boss.domainHp}/${this.boss.maxDomain}) 被ダメ50%減`,
+        barX + 12,
+        barY + 52
+      );
+      g.fillStyle = '#0f172a';
+      g.fillRect(barX + 12, barY + 58, barW - 24, 8);
+      g.fillStyle = this.boss.breakTurns > 0 ? '#fde047' : '#38bdf8';
+      g.fillRect(barX + 12, barY + 58, (barW - 24) * (this.boss.breakTurns > 0 ? 1 : domRatio), 8);
 
       // プレイヤーの進化リボンモデル（左下）
       g.fillStyle = 'rgba(0,0,0,0.45)';

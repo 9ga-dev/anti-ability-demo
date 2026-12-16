@@ -111,6 +111,19 @@
       const notes = [440, 554, 659, 880, 1108];
       notes.forEach((f, idx) => this.tone(f, 0.12, 'sine', 0.09, idx * 0.055));
     }
+
+    playShoot() {
+      this.tone(680, 0.08, 'triangle', 0.06, 0, 260);
+    }
+
+    playDeflect() {
+      this.tone(1180, 0.06, 'sine', 0.08, 0, 1680);
+      this.tone(1520, 0.09, 'triangle', 0.06, 0.03);
+    }
+
+    playEnemySlash() {
+      this.tone(300, 0.11, 'sawtooth', 0.08, 0, 95);
+    }
   }
 
   AA.RetroAudio = RetroAudio;

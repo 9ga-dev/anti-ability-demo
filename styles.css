@@ -252,6 +252,41 @@ html, body {
   color: #cbd5e1;
 }
 
+.bio-env-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.env-pill {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  text-align: center;
+  padding: 2px 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  background: rgba(6, 40, 34, 0.72);
+  color: #6ee7b7;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.env-pill.warn {
+  border-color: rgba(251, 191, 36, 0.7);
+  background: rgba(58, 38, 6, 0.78);
+  color: #fde68a;
+}
+
+.env-pill.danger {
+  border-color: rgba(251, 113, 133, 0.85);
+  background: rgba(88, 12, 28, 0.85);
+  color: #ffe4e6;
+  animation: pulseWarn 1.1s ease-in-out infinite;
+}
+
 .bar-fill {
   height: 100%;
   width: 100%;
@@ -391,14 +426,194 @@ html, body {
 /* トースト通知 */
 #toast-container {
   position: absolute;
-  top: 148px;
-  right: 12px;
-  width: 280px;
+  top: 266px;
+  right: 10px;
+  width: 256px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   z-index: 35;
   pointer-events: none;
+}
+
+/* 右上ミニマップ */
+.minimap-box {
+  position: absolute;
+  top: 132px;
+  right: 8px;
+  padding: 5px 6px 4px;
+  z-index: 21;
+  background: rgba(5, 16, 24, 0.76);
+  border-width: 1.5px;
+  cursor: pointer;
+}
+
+#minimap-canvas {
+  display: block;
+  width: 144px;
+  height: 104px;
+  border-radius: 4px;
+  background: #030a10;
+}
+
+.minimap-footer {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: #94c7c1;
+  margin-top: 2px;
+}
+
+/* マイクラ風クイックホットバー（1〜4キー） */
+.hotbar {
+  position: absolute;
+  right: 10px;
+  bottom: 58px;
+  display: flex;
+  gap: 5px;
+  z-index: 26;
+}
+
+.hotbar-slot {
+  position: relative;
+  width: 66px;
+  height: 52px;
+  cursor: pointer;
+  border-radius: 7px;
+  border: 1.5px solid rgba(45, 212, 191, 0.55);
+  background: rgba(6, 20, 30, 0.82);
+  color: #ecfdf5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  font-family: var(--font-sans);
+  transition: transform 0.1s, border-color 0.12s, background 0.12s;
+}
+
+.hotbar-slot:hover {
+  border-color: #00f5d4;
+  background: rgba(13, 46, 60, 0.94);
+  transform: translateY(-2px);
+}
+
+.hotbar-slot.empty {
+  opacity: 0.48;
+}
+
+.slot-key {
+  position: absolute;
+  top: 2px;
+  left: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #fde68a;
+}
+
+.slot-icon {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.slot-name {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+  margin-top: 2px;
+}
+
+.slot-count {
+  position: absolute;
+  bottom: 2px;
+  right: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  color: #67e8f9;
+}
+
+/* 全体マップオーバーレイ（Mキー） */
+.world-map-shell {
+  width: 890px;
+  max-width: 95%;
+  padding: 14px 16px;
+}
+
+.world-map-body {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 14px;
+  align-items: start;
+}
+
+.world-stage-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.stage-node {
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: rgba(5, 17, 26, 0.9);
+  border: 1px solid rgba(45, 212, 191, 0.3);
+  font-size: 11px;
+}
+
+.stage-node.current {
+  border-color: #00f5d4;
+  background: rgba(10, 48, 58, 0.92);
+  box-shadow: 0 0 12px rgba(0, 245, 212, 0.25);
+}
+
+.stage-node.cleared {
+  border-color: rgba(16, 185, 129, 0.6);
+}
+
+.stage-node-title {
+  font-weight: 800;
+  font-size: 12px;
+  color: #ffffff;
+}
+
+.stage-node-meta {
+  font-size: 10.5px;
+  color: #94c7c1;
+  margin-top: 2px;
+}
+
+.world-zoom-pane {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+#world-map-canvas {
+  width: 100%;
+  border-radius: 8px;
+  border: 1.5px solid rgba(45, 212, 191, 0.5);
+  background: #030a10;
+}
+
+.map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10.5px;
+  color: #cbd5e1;
+}
+
+.map-legend i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  margin-right: 3px;
+  vertical-align: middle;
 }
 
 .toast {
@@ -422,6 +637,86 @@ html, body {
 @keyframes toastIn {
   from { opacity: 0; transform: translateX(18px); }
   to   { opacity: 1; transform: translateX(0); }
+}
+
+/* マイクラ風 リアルタイムチャットログ（イベントフィード） */
+.action-chat-log {
+  position: absolute;
+  left: 10px;
+  bottom: 62px;
+  width: 470px;
+  max-width: calc(100% - 20px);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 3px;
+  z-index: 24;
+  pointer-events: none;
+}
+
+.chat-log-line {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: 5px;
+  background: rgba(3, 12, 19, 0.72);
+  border-left: 3px solid rgba(148, 163, 184, 0.55);
+  font-size: 11.5px;
+  line-height: 1.38;
+  font-weight: 600;
+  color: #e2e8f0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+  animation: chatSlideIn 0.18s ease-out;
+  transition: opacity 0.8s ease, transform 0.8s ease;
+}
+
+.chat-log-line.fading {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.chat-log-line.cat-kill {
+  border-left-color: #cbd5e1;
+  color: #e2e8f0;
+}
+
+.chat-log-line.cat-obtain {
+  border-left-color: #22d3ee;
+  color: #67e8f9;
+}
+
+.chat-log-line.cat-rare {
+  border-left-color: #facc15;
+  background: rgba(45, 30, 5, 0.84);
+  color: #fde047;
+  font-weight: 800;
+  text-shadow: 0 0 8px rgba(250, 204, 21, 0.65), 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.chat-log-line.cat-levelup {
+  border-left-color: #10b981;
+  background: rgba(5, 36, 28, 0.82);
+  color: #34d399;
+  font-weight: 800;
+}
+
+.chat-log-line.cat-recipe {
+  border-left-color: #d946ef;
+  background: rgba(38, 10, 48, 0.82);
+  color: #f0abfc;
+  font-weight: 800;
+}
+
+.chat-log-line.cat-warn {
+  border-left-color: #fb7185;
+  background: rgba(55, 10, 22, 0.8);
+  color: #fda4af;
+  font-weight: 700;
+}
+
+@keyframes chatSlideIn {
+  from { opacity: 0; transform: translateY(7px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 
 /* 下部レトロRPGウィンドウ */

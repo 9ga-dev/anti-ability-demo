@@ -498,6 +498,11 @@
     const isMyoglobin = recipes.includes('MYOGLOBIN');
     const isRestriction = recipes.includes('ECORI') || recipes.includes('BAMHI_HINDIII');
 
+    // 水素結合の断裂度（0 = 無傷, 1 = 完全断裂）
+    const maxH = AA.DATA.computeMaxHBonds ? AA.DATA.computeMaxHBonds(player) : 20;
+    const curH = Number.isFinite(player.hBonds) ? Math.max(0, Math.min(maxH, player.hBonds)) : maxH;
+    const hDamage = maxH > 0 ? Math.max(0, 1 - curH / maxH) : 0;
+
     if (player.folded && isGFP) {
       // 【GFP：緑色蛍光タンパク質】11本βバレル円筒＋内部発色団（Ser-Tyr-Gly）
       const strands = compact ? 8 : 11;
@@ -655,6 +660,27 @@
       for (let i = 0; i < pts.length; i++) {
         const aa = AMINO_ACIDS[player.chain[i]] || AMINO_ACIDS.Met;
         pushBall3D(prims, pts[i], i === 0 ? 9.5 : 7.8, aa.color, compact ? '' : aa.code, rotX, rotY, i === 0);
+      }
+    }
+
+    // 水素結合が断裂している場合、一部が解けてブラブラ揺れる変性ループを描画
+    if (hDamage > 0.06) {
+      const looseCount = Math.min(4, Math.max(1, Math.ceil(hDamage * 4)));
+      const swayAmp = 8 + hDamage * 18;
+      for (let k = 0; k < looseCount; k++) {
+        const baseAng = (k / looseCount) * Math.PI * 2 + 0.5;
+        const anchor = {
+          x: Math.cos(baseAng) * 18,
+          y: Math.sin(baseAng) * 14,
+          z: (k % 2 === 0 ? 1 : -1) * 10,
+        };
+        const sway1 = Math.sin(time * 5.8 + k * 2.1) * swayAmp;
+        const sway2 = Math.cos(time * 4.9 + k * 1.7) * swayAmp;
+        const p1 = { x: anchor.x + Math.cos(baseAng) * 16 + sway1 * 0.5, y: anchor.y + 12 + sway2 * 0.4, z: anchor.z + 6 };
+        const p2 = { x: anchor.x + Math.cos(baseAng) * 28 + sway1, y: anchor.y + 24 + sway2 * 0.6, z: anchor.z - 6 };
+        const tip = { x: anchor.x + Math.cos(baseAng) * (32 + hDamage * 14) + sway1 * 1.25, y: anchor.y + 30 + sway2, z: anchor.z + sway1 * 0.3 };
+        pushBezierTube3D(prims, anchor, p1, p2, tip, 1.85, '#fb7185', compact ? 4 : 6, rotX, rotY);
+        pushBall3D(prims, tip, 3.2, '#fda4af', '', rotX, rotY, hDamage >= 0.5);
       }
     }
 
@@ -833,106 +859,373 @@
   }
 
   /**
-   * アニメーション付きベクターボス描画（フィールド＆ボス戦共通）
+   * 雑魚敵の固有分子モデル描画（6タイプ：単色円・四角を完全廃止）
+   * - ros         : 赤く明滅する酸素コア＋高速周回する紫/黄の不対電子スパーク
+   * - proton      : トゲ状オーラ＋複数の正電荷（+）球体クラスター
+   * - bad_peptide : 歪に折れ曲がった4残基ボール＆スティックがウネウネ蠢く
+   * - heavy_metal : メタリック銀/鉛グラデーション球＋毒々しい紫の電子雲
+   * - protease    : V字のハサミ活性ポケットが開閉するミニリボン構造
+   * - lipid_mutant: 疎水尾と変性オーラを持つ大型突進ミュータント分子
    */
-  function drawBossVector(ctx, cx, cy, boss, time, scale = 1.0, telegraphActive = false, hitFlash = 0) {
-    ctx.save();
-    ctx.translate(cx, cy + Math.sin(time * 2.6) * 6 * scale);
-    ctx.scale(scale, scale);
+  function drawMobMolecule(ctx, mob, time) {
+    const type = mob.visualType || 'ros';
+    const flash = mob.hitFlash > 0;
+    const isWinding = mob.aiState === 'windup';
+    const pulse = isWinding ? 1 + Math.sin(time * 28) * 0.14 : 1;
 
-    if (telegraphActive) {
-      const pulse = 56 + Math.sin(time * 10) * 8;
+    ctx.save();
+    ctx.translate(mob.x, mob.y);
+    ctx.scale(pulse, pulse);
+
+    // 溜め中の警告オーラ（遠距離・突進の膨張発光）
+    if (isWinding && (mob.aiType === 'ranged' || mob.aiType === 'charger')) {
+      const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, 26);
+      aura.addColorStop(0, 'rgba(251, 113, 133, 0.55)');
+      aura.addColorStop(1, 'rgba(251, 113, 133, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (type === 'ros') {
+      // 1. フリーラジカル（活性酸素種）：赤く明滅する酸素コア＋紫・黄の高速不対電子
+      const coreGlow = 0.72 + Math.sin(time * 12 + mob.x) * 0.28;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(251, 113, 133, 0.45)';
+      ctx.lineWidth = 1.2;
+      ctx.rotate(time * 2.2);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 17, 7, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.rotate(Math.PI / 2);
+      ctx.strokeStyle = 'rgba(192, 132, 252, 0.45)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 17, 7, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      const cg = ctx.createRadialGradient(-3, -3, 1, 0, 0, 11);
+      cg.addColorStop(0, '#ffffff');
+      cg.addColorStop(0.35, flash ? '#ffffff' : '#fb7185');
+      cg.addColorStop(1, flash ? '#ffe4e6' : '#7f1d1d');
+      ctx.fillStyle = cg;
+      ctx.shadowColor = '#f43f5e';
+      ctx.shadowBlur = 12 * coreGlow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 10, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 高速軌道周回する不対電子（紫・黄スパーク）
+      for (let k = 0; k < 3; k++) {
+        const ang = time * (5.8 + k * 1.4) + k * 2.1;
+        const ex = Math.cos(ang) * 16;
+        const ey = Math.sin(ang) * (k % 2 === 0 ? 11 : 15);
+        const col = k % 2 === 0 ? '#fde047' : '#c084fc';
+        ctx.fillStyle = col;
+        ctx.shadowColor = col;
+        ctx.shadowBlur = 9;
+        ctx.beginPath();
+        ctx.arc(ex, ey, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (type === 'proton') {
+      // 2. 酸性プロトン塊（H+ クラスター）：トゲ状オーラ＋複数の（+）球体結合
+      ctx.save();
+      ctx.strokeStyle = flash ? '#ffffff' : '#e879f9';
+      ctx.fillStyle = 'rgba(168, 85, 247, 0.22)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      for (let i = 0; i < 14; i++) {
+        const a = (i / 14) * Math.PI * 2 + time * 1.8;
+        const r = i % 2 === 0 ? 20 : 12;
+        if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      const offsets = [
+        { x: -6, y: -5 },
+        { x: 7, y: -4 },
+        { x: 0, y: 7 },
+        { x: 0, y: -1 },
+      ];
+      ctx.strokeStyle = '#7dd3fc';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(offsets[0].x, offsets[0].y);
+      ctx.lineTo(offsets[1].x, offsets[1].y);
+      ctx.lineTo(offsets[2].x, offsets[2].y);
+      ctx.closePath();
+      ctx.stroke();
+
+      for (const o of offsets) {
+        const g = ctx.createRadialGradient(o.x - 2, o.y - 2, 1, o.x, o.y, 7);
+        g.addColorStop(0, '#ffffff');
+        g.addColorStop(0.45, flash ? '#ffffff' : '#38bdf8');
+        g.addColorStop(1, '#4c1d95');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(o.x, o.y, 6.4, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#041218';
+        ctx.font = 'bold 9px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('+', o.x, o.y + 0.5);
+      }
+    } else if (type === 'bad_peptide') {
+      // 3. 悪玉オリゴペプチド：歪に折れ曲がった4残基ボール＆スティックがウネウネ蠢く
+      const heading = Math.atan2(mob.vy || 0.1, mob.vx || 1);
+      ctx.rotate(heading * 0.25);
+      const nodes = [];
+      for (let i = 0; i < 4; i++) {
+        const t = i - 1.5;
+        const nx = t * 9.5;
+        const ny = Math.sin(time * 6.5 + i * 1.45) * 6.5 + (i % 2 === 0 ? -3 : 3);
+        nodes.push({ x: nx, y: ny });
+      }
+      // スティック（歪んだ結合棒）
+      ctx.strokeStyle = flash ? '#ffffff' : '#fed7aa';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(nodes[0].x, nodes[0].y);
+      for (let i = 1; i < nodes.length; i++) ctx.lineTo(nodes[i].x, nodes[i].y);
+      ctx.stroke();
+
+      const cols = ['#f97316', '#ef4444', '#eab308', '#fb7185'];
+      for (let i = 0; i < nodes.length; i++) {
+        const p = nodes[i];
+        const r = i === 0 ? 7.2 : 6.0;
+        const g = ctx.createRadialGradient(p.x - 2, p.y - 2, 1, p.x, p.y, r);
+        g.addColorStop(0, '#ffffff');
+        g.addColorStop(0.4, flash ? '#ffffff' : cols[i]);
+        g.addColorStop(1, '#431407');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (type === 'heavy_metal') {
+      // 4. 重金属イオン（Hg2+ / Pb2+）：メタリック銀・鉛球＋毒紫の電子雲
+      for (let k = 0; k < 5; k++) {
+        const a = time * 1.9 + (k / 5) * Math.PI * 2;
+        const cx = Math.cos(a) * 12;
+        const cy = Math.sin(a) * 11;
+        const cloud = ctx.createRadialGradient(cx, cy, 1, cx, cy, 10);
+        cloud.addColorStop(0, 'rgba(168, 85, 247, 0.58)');
+        cloud.addColorStop(1, 'rgba(88, 28, 135, 0)');
+        ctx.fillStyle = cloud;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 10, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const mg = ctx.createRadialGradient(-4.5, -5, 1.5, 0, 0, 13.5);
+      mg.addColorStop(0, '#ffffff');
+      mg.addColorStop(0.25, '#e2e8f0');
+      mg.addColorStop(0.65, flash ? '#ffffff' : '#64748b');
+      mg.addColorStop(1, '#0f172a');
+      ctx.fillStyle = mg;
+      ctx.shadowColor = '#a855f7';
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(0, 0, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#c084fc';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 8.5px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('Hg²⁺', 0, 0.5);
+    } else if (type === 'protease') {
+      // 5. プロテアーゼ断片：V字活性ポケット（ハサミ）がパクパク開閉するミニリボン
+      const aim = mob.aimAngle != null ? mob.aimAngle : Math.atan2(mob.vy || 0, mob.vx || 1);
+      ctx.rotate(aim);
+      const jaw = 0.25 + Math.abs(Math.sin(time * (isWinding ? 14 : 6))) * 0.42;
+
+      const pg = ctx.createRadialGradient(-3, -3, 2, 0, 0, 16);
+      pg.addColorStop(0, '#f5d0fe');
+      pg.addColorStop(0.45, flash ? '#ffffff' : '#a855f7');
+      pg.addColorStop(1, '#3b0764');
+      ctx.fillStyle = pg;
+      ctx.shadowColor = '#c084fc';
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, 15.5, jaw, Math.PI * 2 - jaw);
+      ctx.closePath();
+      ctx.fill();
+
+      // 活性刃のメタリックエッジ
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(jaw) * 16, Math.sin(jaw) * 16);
+      ctx.lineTo(0, 0);
+      ctx.lineTo(Math.cos(-jaw) * 16, Math.sin(-jaw) * 16);
+      ctx.stroke();
+
+      // ミニリボン帯装飾
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(-2, 0, 9.5, Math.PI * 0.65, Math.PI * 1.35);
+      ctx.stroke();
+    } else {
+      // 6. 突進型ミュータント（変性ミセル / 糖鎖変異体）：疎水尾が波打つ攻撃的分子体
+      const aim = mob.aimAngle != null ? mob.aimAngle : Math.atan2(mob.vy || 0, mob.vx || 1);
+      ctx.rotate(aim);
+      // 疎水尾（後方に波打つ3本の鎖）
+      ctx.strokeStyle = flash ? '#ffffff' : '#fbbf24';
+      ctx.lineWidth = 2.2;
+      for (let t = -1; t <= 1; t++) {
+        ctx.beginPath();
+        ctx.moveTo(-8, t * 5);
+        ctx.quadraticCurveTo(-16, t * 8 + Math.sin(time * 10 + t) * 4, -22, t * 6);
+        ctx.stroke();
+      }
+      // 先端の突撃ヘッド（糖鎖スパイク付き）
+      const lg = ctx.createRadialGradient(2, -2, 2, 0, 0, 15);
+      lg.addColorStop(0, '#ffffff');
+      lg.addColorStop(0.4, flash ? '#ffffff' : mob.color || '#ec4899');
+      lg.addColorStop(1, '#4c0519');
+      ctx.fillStyle = lg;
+      ctx.shadowColor = mob.color || '#ec4899';
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.moveTo(18, 0);
+      ctx.lineTo(2, -13);
+      ctx.lineTo(-12, -9);
+      ctx.lineTo(-12, 9);
+      ctx.lineTo(2, 13);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#fda4af';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * アニメーション付き巨大 3D リボン造形ボス描画（フィールド＆ボス戦共通・部位破壊対応）
+   */
+  function drawBossVector(ctx, cx, cy, boss, time, scale = 1.0, telegraphActive = false, hitFlash = 0, domainBroken = false) {
+    ctx.save();
+    const bobY = Math.sin(time * (domainBroken ? 5.2 : 2.4)) * (domainBroken ? 3 : 5) * scale;
+
+    // 予兆（アンチアビリティ準備中）または部位破壊中のオーラリング
+    if (domainBroken) {
+      const pR = (42 + Math.sin(time * 12) * 6) * scale;
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([8, 6]);
+      ctx.shadowColor = '#fbbf24';
+      ctx.shadowBlur = 22;
+      ctx.beginPath();
+      ctx.arc(cx, cy + bobY, pR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.shadowBlur = 0;
+    } else if (telegraphActive) {
+      const pulse = (56 + Math.sin(time * 10) * 8) * scale;
       ctx.strokeStyle = '#fb7185';
       ctx.lineWidth = 3;
       ctx.shadowColor = '#f43f5e';
-      ctx.shadowBlur = 18;
+      ctx.shadowBlur = 20;
       ctx.beginPath();
-      ctx.arc(0, 0, pulse, 0, Math.PI * 2);
+      ctx.arc(cx, cy + bobY, pulse, 0, Math.PI * 2);
       ctx.stroke();
+      ctx.shadowBlur = 0;
     }
 
-    const baseColor = hitFlash > 0 ? '#ffffff' : boss.color;
-    const accent = hitFlash > 0 ? '#ffffff' : boss.accentColor;
+    const prims = [];
+    const rotY = time * (domainBroken ? 1.45 : 0.62);
+    const rotX = 0.24 + Math.sin(time * 0.5) * 0.16;
+    const fCol = hitFlash > 0 ? '#ffffff' : boss.color;
+    const aCol = hitFlash > 0 ? '#ffffff' : boss.accentColor;
+    const compact = scale < 1.0;
+    const st = compact ? 10 : 18;
 
-    ctx.shadowColor = boss.color;
-    ctx.shadowBlur = 18;
-
-    if (boss.shape === 'misfold') {
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2 + time * 0.7;
-        const ox = Math.cos(a) * 18;
-        const oy = Math.sin(a) * 14;
-        ctx.fillStyle = i % 2 === 0 ? baseColor : accent;
-        ctx.beginPath();
-        ctx.arc(ox, oy, 22 + Math.sin(time * 3 + i) * 3, 0, Math.PI * 2);
-        ctx.fill();
+    if (domainBroken) {
+      // 【部位破壊中】外殻リボンが破片として周囲に弾け飛び、無防備な活性中心コアが剥き出し！
+      for (let k = 0; k < 6; k++) {
+        const ang = (k / 6) * Math.PI * 2 + time * 1.1;
+        const dist = 42 + Math.sin(time * 6 + k) * 5;
+        const pA = { x: Math.cos(ang) * dist, y: Math.sin(ang) * (dist * 0.75), z: Math.sin(ang * 2) * 20 };
+        const pB = { x: pA.x + Math.cos(ang + 0.6) * 14, y: pA.y + Math.sin(ang + 0.6) * 14, z: pA.z + 8 };
+        pushStick3D(prims, pA, pB, 3.2, '#64748b', rotX, rotY);
+        pushBall3D(prims, pA, 4.2, fCol, '', rotX, rotY);
       }
+      // 露出した活性中心コア（弱点2.5倍！）
+      pushBall3D(prims, { x: 0, y: 0, z: 0 }, 22, '#fde047', compact ? '' : 'CORE', rotX, rotY, true);
+      pushBall3D(prims, { x: 0, y: 0, z: 12 }, 11, '#00f5d4', '', rotX, rotY, true);
+    } else if (boss.shape === 'misfold') {
+      // 巨大ミスフォールド体：絡み合った3D変性リボン＋露出した疎水凝集コア
+      pushAlphaHelix3D(prims, { x: -34, y: -18, z: 16 }, { x: 26, y: 22, z: -12 }, 8, 3.0, 3.0, fCol, '#4c0519', st, rotX, rotY);
+      pushAlphaHelix3D(prims, { x: 28, y: -24, z: 14 }, { x: -24, y: 24, z: -16 }, 7.5, 2.8, 2.8, aCol, '#7f1d1d', st, rotX, rotY);
+      pushBetaStrand3D(prims, { x: -26, y: 12, z: 18 }, { x: 28, y: -10, z: 18 }, { x: 0, y: 0, z: 1 }, 5.5, 2.2, '#f43f5e', compact ? 4 : 6, rotX, rotY);
+      pushBezierTube3D(prims, { x: -34, y: -18, z: 16 }, { x: 0, y: -44, z: 0 }, { x: 40, y: 0, z: 10 }, { x: 26, y: 22, z: -12 }, 2.4, '#fda4af', 8, rotX, rotY);
+      pushBall3D(prims, { x: 0, y: 0, z: 2 }, 15, fCol, '', rotX, rotY, true);
     } else if (boss.shape === 'thermal') {
-      ctx.fillStyle = baseColor;
-      ctx.beginPath();
-      for (let i = 0; i < 12; i++) {
-        const a = (i / 12) * Math.PI * 2 + time * 1.4;
-        const r = i % 2 === 0 ? 44 + Math.sin(time * 7 + i) * 5 : 26;
-        const px = Math.cos(a) * r;
-        const py = Math.sin(a) * r;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+      // 熱波スライム：80℃熱変性で解けつつ燃え上がる3D溶融リボン螺旋
+      pushAlphaHelix3D(prims, { x: 0, y: -36, z: 0 }, { x: 0, y: 36, z: 0 }, 16, 3.6, 3.4, fCol, '#7c2d12', st + 4, rotX, rotY * 1.4);
+      pushAlphaHelix3D(prims, { x: -34, y: 0, z: 12 }, { x: 34, y: 0, z: -12 }, 9, 2.6, 2.8, aCol, '#9a3412', st, rotX, -rotY);
+      for (let k = 0; k < 4; k++) {
+        const a = (k / 4) * Math.PI * 2 + time * 1.5;
+        pushBall3D(prims, { x: Math.cos(a) * 26, y: Math.sin(a) * 22, z: Math.sin(a * 2) * 14 }, 6.5, '#fde047', '', rotX, rotY, true);
       }
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = 3;
-      ctx.stroke();
+      pushBall3D(prims, { x: 0, y: 0, z: 0 }, 13, '#fb923c', '', rotX, rotY, true);
     } else if (boss.shape === 'protease') {
-      ctx.save();
-      ctx.rotate(Math.sin(time * 4) * 0.25);
-      ctx.fillStyle = baseColor;
-      ctx.beginPath();
-      ctx.moveTo(0, -42);
-      ctx.lineTo(42, -10);
-      ctx.lineTo(14, 4);
-      ctx.lineTo(42, 34);
-      ctx.lineTo(0, 18);
-      ctx.lineTo(-42, 34);
-      ctx.lineTo(-14, 4);
-      ctx.lineTo(-42, -10);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-      ctx.restore();
+      // 分解酵素プロテアーゼ：2ドメイン立体リボンがハサミ状に噛み合う巨大酵素
+      const jaw = Math.sin(time * 4.5) * 6;
+      pushBetaStrand3D(prims, { x: -36, y: -22 - jaw, z: 10 }, { x: 32, y: -4, z: 10 }, { x: 0, y: 1, z: 0.4 }, 6.5, 2.4, fCol, compact ? 4 : 7, rotX, rotY);
+      pushBetaStrand3D(prims, { x: -36, y: 22 + jaw, z: 10 }, { x: 32, y: 4, z: 10 }, { x: 0, y: -1, z: 0.4 }, 6.5, 2.4, aCol, compact ? 4 : 7, rotX, rotY);
+      pushAlphaHelix3D(prims, { x: -34, y: -22, z: -14 }, { x: -34, y: 22, z: -14 }, 8.5, 2.6, 3.0, '#c084fc', '#3b0764', st, rotX, rotY);
+      pushAlphaHelix3D(prims, { x: 16, y: -26, z: -12 }, { x: 16, y: 26, z: -12 }, 7.5, 2.6, 2.8, '#e879f9', '#4c1d95', st, rotX, rotY);
+      pushBall3D(prims, { x: 8, y: 0, z: 8 }, 9, '#fde047', '', rotX, rotY, true);
     } else {
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = 3;
-      ctx.save();
-      ctx.rotate(time * 0.8);
-      ctx.strokeRect(-34, -34, 68, 68);
-      ctx.rotate(Math.PI / 4);
-      ctx.strokeStyle = baseColor;
-      ctx.strokeRect(-34, -34, 68, 68);
-      ctx.restore();
-
-      const cg = ctx.createRadialGradient(0, 0, 4, 0, 0, 30);
-      cg.addColorStop(0, '#ffffff');
-      cg.addColorStop(0.5, baseColor);
-      cg.addColorStop(1, '#3b0712');
-      ctx.fillStyle = cg;
-      ctx.beginPath();
-      ctx.arc(0, 0, 28, 0, Math.PI * 2);
-      ctx.fill();
+      // ラスボス：不可逆的阻害剤 Ω — 立体ケージ＆共有結合ロック複合体＋巨大毒リボン
+      pushAlphaHelix3D(prims, { x: -38, y: -26, z: 18 }, { x: 38, y: -26, z: -18 }, 7.5, 3.0, 2.8, fCol, '#450a0a', st, rotX, rotY);
+      pushAlphaHelix3D(prims, { x: -38, y: 26, z: -18 }, { x: 38, y: 26, z: 18 }, 7.5, 3.0, 2.8, fCol, '#450a0a', st, rotX, rotY);
+      pushBetaStrand3D(prims, { x: -24, y: -32, z: 0 }, { x: -24, y: 32, z: 0 }, { x: 1, y: 0, z: 0 }, 5.5, 2.2, aCol, compact ? 4 : 6, rotX, rotY);
+      pushBetaStrand3D(prims, { x: 24, y: 32, z: 0 }, { x: 24, y: -32, z: 0 }, { x: -1, y: 0, z: 0 }, 5.5, 2.2, aCol, compact ? 4 : 6, rotX, rotY);
+      // 幾何学共有結合ロックケージ（8頂点スティック）
+      const r = 20;
+      const verts = [
+        { x: -r, y: -r, z: -r }, { x: r, y: -r, z: -r }, { x: r, y: r, z: -r }, { x: -r, y: r, z: -r },
+        { x: -r, y: -r, z: r },  { x: r, y: -r, z: r },  { x: r, y: r, z: r },  { x: -r, y: r, z: r },
+      ];
+      const edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+      for (const [i, j] of edges) {
+        pushStick3D(prims, verts[i], verts[j], 2.4, aCol, rotX * 1.4, -rotY * 1.2);
+      }
+      pushBall3D(prims, { x: 0, y: 0, z: 0 }, 14, fCol, compact ? '' : 'Ω', rotX, rotY, true);
     }
 
-    ctx.shadowBlur = 0;
+    flushPrimitives(ctx, prims, cx, cy + bobY, scale * 1.05);
+
+    // 威圧感のある目（最前面）
     ctx.fillStyle = '#07090f';
     ctx.beginPath();
-    ctx.arc(-11, -4, 5.5, 0, Math.PI * 2);
-    ctx.arc(11, -4, 5.5, 0, Math.PI * 2);
+    ctx.arc(cx - 10 * scale, cy + bobY - 4 * scale, 4.6 * scale, 0, Math.PI * 2);
+    ctx.arc(cx + 10 * scale, cy + bobY - 4 * scale, 4.6 * scale, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = telegraphActive ? '#fde047' : '#ffffff';
     ctx.beginPath();
-    ctx.arc(-11, -4, 2.2, 0, Math.PI * 2);
-    ctx.arc(11, -4, 2.2, 0, Math.PI * 2);
+    ctx.arc(cx - 10 * scale, cy + bobY - 4 * scale, 2.0 * scale, 0, Math.PI * 2);
+    ctx.arc(cx + 10 * scale, cy + bobY - 4 * scale, 2.0 * scale, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.restore();
@@ -942,6 +1235,7 @@
     updateChainTrail,
     drawFieldPlayer,
     drawHeroPortrait,
+    drawMobMolecule,
     drawBossVector,
   };
 })(window);
